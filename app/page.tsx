@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { PlanWorkspace, type PlanSummary } from "./PlanWorkspace";
+import { useEffect, useMemo, useState } from "react";
+import { emptyPlanSummary, PlanWorkspace, type PlanSummary } from "./PlanWorkspace";
 
 const octaveBands = [63, 125, 250, 500, 1000, 2000, 4000, 8000] as const;
 const aWeighting = [-26.2, -16.1, -8.6, -3.2, 0, 1.2, 1, -1.1];
@@ -17,7 +17,7 @@ const fixed = (value: number, digits = 1) => Number.isFinite(value) ? value.toFi
 export default function Home() {
   const [view, setView] = useState<View>("plan");
   const [project, setProject] = useState("Riverside Energy Centre");
-  const [planSummary, setPlanSummary] = useState<PlanSummary>({ fileName: "No drawing imported", fileType: "None", page: 1, pageCount: 1, calibrated: false, pixelsPerMetre: 0, nsrs: [], walls: [] });
+  const [planSummary, setPlanSummary] = useState<PlanSummary>(emptyPlanSummary);
   const [sourceName, setSourceName] = useState("Packaged air-cooled chiller");
   const [bands, setBands] = useState<number[]>([91, 94, 96, 95, 92, 88, 84, 79]);
   const [quantity, setQuantity] = useState(3);
@@ -36,6 +36,18 @@ export default function Home() {
   const [sourceUncertainty, setSourceUncertainty] = useState(1.5);
   const [modelUncertainty, setModelUncertainty] = useState(2.5);
   const [backgroundUncertainty, setBackgroundUncertainty] = useState(1.2);
+
+  const mappedDistance = useMemo(() => planSummary.paths.length
+    ? Math.min(...planSummary.paths.map((path) => path.horizontalDistance))
+    : null, [planSummary.paths]);
+
+  useEffect(() => {
+    if (mappedDistance) setDistance(Math.max(1, Math.round(mappedDistance)));
+  }, [mappedDistance]);
+
+  useEffect(() => {
+    if (planSummary.sources.length) setQuantity(planSummary.sources.length);
+  }, [planSummary.sources.length]);
 
   const result = useMemo(() => {
     const quantityGain = 10 * Math.log10(Math.max(1, quantity));
@@ -93,7 +105,7 @@ export default function Home() {
   }
 
   const sections: { id: View; number: string; label: string; meta: string }[] = [
-    { id: "plan", number: "01", label: "Site geometry", meta: "Drawing & receptors" },
+    { id: "plan", number: "01", label: "Linked geometry", meta: "Detail model & NSRs" },
     { id: "model", number: "02", label: "Source & propagation", meta: "ISO 3744 / ISO 9613-2" },
     { id: "assessment", number: "03", label: "Rating assessment", meta: "BS 4142" },
     { id: "report", number: "04", label: "Technical report", meta: "Audit-ready draft" },
@@ -163,7 +175,7 @@ export default function Home() {
                 </section>
 
                 <section className="card map-card">
-                  <div className="card-header"><div><p className="eyebrow">Plan view</p><h2>Source–receptor geometry</h2></div><span className="scale">50 m</span></div>
+                  <div className="card-header"><div><p className="eyebrow">Linked plan geometry</p><h2>Source–receptor geometry</h2></div><span className="scale">{planSummary.paths.length ? `${planSummary.paths.length} paths` : "Not mapped"}</span></div>
                   <div className="site-plan" aria-label="Illustrative plan showing equipment and nearest dwelling">
                     <div className="grid-lines" />
                     <div className="plant-block"><span>PLANT<br />ENCLOSURE</span></div>
@@ -173,7 +185,7 @@ export default function Home() {
                     <div className="receptor-building"><i /><i /><span>R-01</span><small>Nearest dwelling</small></div>
                     <div className="contour c1" /><div className="contour c2" /><div className="contour c3" />
                   </div>
-                  <div className="legend"><span><i className="source-dot" /> Source</span><span><i className="receiver-dot" /> Receptor</span><span><i className="barrier-key" /> Barrier</span><small>Diagrammatic, not to scale</small></div>
+                  <div className="legend"><span><i className="source-dot" /> {planSummary.sources.length || quantity} source{(planSummary.sources.length || quantity) === 1 ? "" : "s"}</span><span><i className="receiver-dot" /> {planSummary.nsrs.length || 1} receptor{planSummary.nsrs.length === 1 ? "" : "s"}</span><span><i className="barrier-key" /> {planSummary.walls.length} barrier{planSummary.walls.length === 1 ? "" : "s"}</span><small>{mappedDistance ? `Nearest mapped horizontal path ${mappedDistance.toFixed(1)} m` : "Complete linked geometry to derive distance"}</small></div>
                 </section>
 
                 <section className="card propagation-card">
@@ -263,7 +275,7 @@ export default function Home() {
                   <a href="https://knowledge.bsigroup.com/products/acoustics-declaration-and-verification-of-noise-emission-values-of-machinery-and-equipment" target="_blank" rel="noreferrer"><span>BS EN ISO 4871:2009</span><b>Noise emission declaration</b><em>Current</em></a>
                   <a href="https://knowledge.bsigroup.com/products/road-traffic-noise-reducing-devices-test-method-for-determining-the-acoustic-performance-intrinsic-characteristics-sound-absorption-under-diffuse-sound-field-conditions" target="_blank" rel="noreferrer"><span>BS EN 1793-1:2025</span><b>Barrier absorption test data</b><em>Current</em></a>
                 </div></div></section>
-                <section className="report-section"><span className="section-no">03</span><div><h3>Site drawing and geometry</h3><div className="report-data-grid"><ReportDatum label="Drawing" value={planSummary.fileName} /><ReportDatum label="Format" value={planSummary.fileType} /><ReportDatum label="Drawing page" value={`${planSummary.page} of ${planSummary.pageCount}`} /><ReportDatum label="Scale status" value={planSummary.calibrated ? "Two-point calibrated" : "Not calibrated"} /><ReportDatum label="NSR locations" value={`${planSummary.nsrs.length}`} /><ReportDatum label="Acoustic walls" value={`${planSummary.walls.length}`} /></div>{planSummary.nsrs.length > 0 && <><h4>Noise-sensitive receptors</h4><table><thead><tr><th>Reference</th><th>Type</th><th>Assessment height</th></tr></thead><tbody>{planSummary.nsrs.map((nsr) => <tr key={nsr.id}><td>{nsr.label}</td><td>{nsr.receptorType}</td><td>{fixed(nsr.height)} m</td></tr>)}</tbody></table></>}{planSummary.walls.length > 0 && <><h4>Acoustic walls</h4><table><thead><tr><th>Reference</th><th>Construction</th><th>Height</th><th>Face</th><th>DLα</th><th>DLR</th></tr></thead><tbody>{planSummary.walls.map((wall) => <tr key={wall.id}><td>{wall.label}</td><td>{wall.construction}</td><td>{fixed(wall.height)} m</td><td>{wall.surface}</td><td>{wall.absorptionIndex} dB</td><td>{wall.insulationIndex} dB</td></tr>)}</tbody></table></>}</div></section>
+                <section className="report-section"><span className="section-no">03</span><div><h3>Linked drawings and 3D geometry</h3><div className="report-data-grid"><ReportDatum label="Detail drawing" value={planSummary.detailDrawing.fileName} /><ReportDatum label="Detail scale" value={planSummary.detailDrawing.calibrated ? "Two-point calibrated" : "Not calibrated"} /><ReportDatum label="3D noise sources" value={`${planSummary.sources.length}`} /><ReportDatum label="Receptor drawing" value={planSummary.siteDrawing.fileName} /><ReportDatum label="Receptor scale" value={planSummary.siteDrawing.calibrated ? "Two-point calibrated" : "Not calibrated"} /><ReportDatum label="Mapped paths" value={`${planSummary.paths.length}`} /></div>{planSummary.sources.length > 0 && <><h4>Three-dimensional noise sources</h4><table><thead><tr><th>Reference</th><th>Footprint W × D</th><th>Base level</th><th>Block height</th><th>Acoustic centre</th></tr></thead><tbody>{planSummary.sources.map((source) => <tr key={source.id}><td>{source.label}</td><td>{fixed(source.width)} × {fixed(source.depth)} m</td><td>{fixed(source.baseLevel)} m</td><td>{fixed(source.height)} m</td><td>{fixed(source.baseLevel + source.height / 2)} m</td></tr>)}</tbody></table></>}{planSummary.nsrs.length > 0 && <><h4>Noise-sensitive receptors</h4><table><thead><tr><th>Reference</th><th>Type</th><th>Assessment height</th></tr></thead><tbody>{planSummary.nsrs.map((nsr) => <tr key={nsr.id}><td>{nsr.label}</td><td>{nsr.receptorType}</td><td>{fixed(nsr.height)} m</td></tr>)}</tbody></table></>}{planSummary.walls.length > 0 && <><h4>Acoustic walls</h4><table><thead><tr><th>Reference</th><th>Construction</th><th>Base</th><th>Height</th><th>Top level</th><th>Face</th><th>DLα / DLR</th></tr></thead><tbody>{planSummary.walls.map((wall) => <tr key={wall.id}><td>{wall.label}</td><td>{wall.construction}</td><td>{fixed(wall.baseLevel)} m</td><td>{fixed(wall.height)} m</td><td>{fixed(wall.baseLevel + wall.height)} m</td><td>{wall.surface}</td><td>{wall.absorptionIndex} / {wall.insulationIndex} dB</td></tr>)}</tbody></table></>}{planSummary.paths.length > 0 && <><h4>Mapped source-to-receptor paths</h4><table><thead><tr><th>Source</th><th>NSR</th><th>Horizontal distance</th><th>3D slant distance</th></tr></thead><tbody>{planSummary.paths.map((path) => <tr key={`${path.sourceId}-${path.nsrId}`}><td>{path.sourceLabel}</td><td>{path.nsrLabel}</td><td>{fixed(path.horizontalDistance)} m</td><td>{fixed(path.slantDistance)} m</td></tr>)}</tbody></table></>}</div></section>
                 <section className="report-section"><span className="section-no">04</span><div><h3>Source and propagation data</h3><div className="report-data-grid"><ReportDatum label="Source LwA" value={`${fixed(result.sourceLwA)} dB`} /><ReportDatum label="Quantity" value={`${quantity} units`} /><ReportDatum label="Distance" value={`${distance} m`} /><ReportDatum label="Directivity Q" value={`${directivity}`} /><ReportDatum label="Ground attenuation" value={`${fixed(ground)} dB`} /><ReportDatum label="Barrier attenuation" value={`${fixed(barrier)} dB`} /></div><table><thead><tr><th>Octave band, Hz</th>{octaveBands.map((band) => <th key={band}>{band}</th>)}</tr></thead><tbody><tr><td>Sound power Lw, dB</td>{bands.map((band, index) => <td key={octaveBands[index]}>{fixed(band)}</td>)}</tr><tr><td>Predicted receptor Lp, dB</td>{result.receiverBands.map((band, index) => <td key={octaveBands[index]}>{fixed(band)}</td>)}</tr></tbody></table></div></section>
                 <section className="report-section"><span className="section-no">05</span><div><h3>BS 4142 calculation record</h3><div className="calculation-record"><span>Specific sound level <b>{fixed(result.specific)} dB</b></span><span>Character correction <b>+{result.characterCorrection} dB</b></span><span>Rating level <b>{fixed(result.rating)} dB</b></span><span>Background sound level <b>{fixed(background)} dB</b></span><span className="total">Rating minus background <b>{result.excess > 0 ? "+" : ""}{fixed(result.excess)} dB</b></span></div><h4>Professional review items</h4><ul className="review-list"><li><span>□</span> Confirm source data, operating condition and applicable equipment noise test code.</li><li><span>□</span> Validate imported drawing scale, receptor coordinates and assessment heights.</li><li><span>□</span> Check barrier geometry and declared absorption/insulation data against supplier evidence.</li><li><span>□</span> Validate terrain, screening, reflection, ground and meteorological assumptions.</li><li><span>□</span> Establish a representative background level from a documented survey.</li><li><span>□</span> Justify character corrections and evaluate the full acoustic context.</li><li><span>□</span> Complete project-specific uncertainty and mitigation sensitivity analyses.</li></ul></div></section>
                 <footer className="report-footer"><p><b>Important:</b> This document is a calculation-assisted draft, not a certificate of conformity. It must be checked and signed by a competent acoustic practitioner before planning, permitting, procurement or legal reliance.</p><span>AF-2026-001 · Rev 01</span></footer>
