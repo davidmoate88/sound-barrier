@@ -1,12 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { PlanWorkspace, type PlanSummary } from "./PlanWorkspace";
 
 const octaveBands = [63, 125, 250, 500, 1000, 2000, 4000, 8000] as const;
 const aWeighting = [-26.2, -16.1, -8.6, -3.2, 0, 1.2, 1, -1.1];
 const atmosphericRate = [0.0001, 0.0003, 0.0006, 0.0012, 0.0025, 0.006, 0.018, 0.06];
 
-type View = "model" | "assessment" | "report";
+type View = "plan" | "model" | "assessment" | "report";
 
 const toDb = (levels: number[]) =>
   10 * Math.log10(levels.reduce((sum, level) => sum + 10 ** (level / 10), 0));
@@ -14,8 +15,9 @@ const toDb = (levels: number[]) =>
 const fixed = (value: number, digits = 1) => Number.isFinite(value) ? value.toFixed(digits) : "—";
 
 export default function Home() {
-  const [view, setView] = useState<View>("model");
+  const [view, setView] = useState<View>("plan");
   const [project, setProject] = useState("Riverside Energy Centre");
+  const [planSummary, setPlanSummary] = useState<PlanSummary>({ fileName: "No drawing imported", fileType: "None", page: 1, pageCount: 1, calibrated: false, pixelsPerMetre: 0, nsrs: [], walls: [] });
   const [sourceName, setSourceName] = useState("Packaged air-cooled chiller");
   const [bands, setBands] = useState<number[]>([91, 94, 96, 95, 92, 88, 84, 79]);
   const [quantity, setQuantity] = useState(3);
@@ -75,6 +77,7 @@ export default function Home() {
       project,
       methodology: ["BS ISO 9613-2:2024", "BS 4142:2014+A1:2019"],
       source: { name: sourceName, octaveBandsHz: octaveBands, soundPowerLevelsDb: bands, quantity },
+      sitePlan: planSummary,
       propagation: { distanceM: distance, directivityQ: directivity, groundAttenuationDb: ground, barrierAttenuationDb: barrier, facadeReflection: facade },
       assessment: { period, runtimeMinutes: runtime, backgroundLA90Db: background, characterCorrectionDb: result.characterCorrection },
       results: { specificLAeqDb: +fixed(result.specific), ratingLArTrDb: +fixed(result.rating), excessOverBackgroundDb: +fixed(result.excess), expandedScreeningUncertaintyDb: +fixed(result.uncertainty) },
@@ -90,15 +93,16 @@ export default function Home() {
   }
 
   const sections: { id: View; number: string; label: string; meta: string }[] = [
-    { id: "model", number: "01", label: "Source & propagation", meta: "ISO 3744 / ISO 9613-2" },
-    { id: "assessment", number: "02", label: "Rating assessment", meta: "BS 4142" },
-    { id: "report", number: "03", label: "Technical report", meta: "Audit-ready draft" },
+    { id: "plan", number: "01", label: "Site geometry", meta: "Drawing & receptors" },
+    { id: "model", number: "02", label: "Source & propagation", meta: "ISO 3744 / ISO 9613-2" },
+    { id: "assessment", number: "03", label: "Rating assessment", meta: "BS 4142" },
+    { id: "report", number: "04", label: "Technical report", meta: "Audit-ready draft" },
   ];
 
   return (
     <main className="app-shell">
       <header className="topbar">
-        <button className="brand" onClick={() => setView("model")} aria-label="Go to source model">
+        <button className="brand" onClick={() => setView("plan")} aria-label="Go to site geometry">
           <span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span>
           <span>ACOUSTIC<span>FIELD</span></span>
         </button>
@@ -129,11 +133,12 @@ export default function Home() {
           <div className="standards-note">
             <span className="note-icon">§</span>
             <div><strong>Standards register</strong><p>Editions checked 07 Aug 2026</p></div>
-            <span className="status-pill">4 current</span>
+            <span className="status-pill">6 indexed</span>
           </div>
         </aside>
 
         <section className="content">
+          <div hidden={view !== "plan"}><PlanWorkspace onChange={setPlanSummary} onContinue={() => setView("model")} /></div>
           {view === "model" && (
             <>
               <div className="page-heading">
@@ -250,15 +255,17 @@ export default function Home() {
                   <p>Environmental Sound Assessment</p><h2>{project || "Untitled project"}</h2>
                   <div className="report-meta"><span><small>Reference</small>AF-2026-001</span><span><small>Revision</small>01</span><span><small>Date</small>07 August 2026</span><span><small>Prepared by</small>Acoustic practitioner</span></div>
                 </header>
-                <section className="report-section"><span className="section-no">01</span><div><h3>Executive summary</h3><p>A model was prepared to predict sound from <b>{quantity} × {sourceName}</b> at the nearest residential receptor, R-01. Under the stated favourable propagation assumptions, the specific sound level is <b>{fixed(result.specific)} dB L<sub>Aeq,T</sub></b> and the rating level is <b>{fixed(result.rating)} dB L<sub>Ar,Tr</sub></b>.</p><div className={`report-finding ${result.impact.tone}`}><span>{result.excess > 0 ? "+" : ""}{fixed(result.excess, 0)} dB</span><p><b>{result.impact.label}.</b> This comparison is subject to the acoustic context and an indicative combined uncertainty of ±{fixed(result.uncertainty)} dB.</p></div></div></section>
+                <section className="report-section"><span className="section-no">01</span><div><h3>Executive summary</h3><p>A model was prepared to predict sound from <b>{quantity} × {sourceName}</b> at {planSummary.nsrs.length ? <><b>{planSummary.nsrs.length}</b> mapped noise-sensitive receptor{planSummary.nsrs.length === 1 ? "" : "s"}</> : "the nearest residential receptor"}. Under the stated favourable propagation assumptions, the specific sound level is <b>{fixed(result.specific)} dB L<sub>Aeq,T</sub></b> and the rating level is <b>{fixed(result.rating)} dB L<sub>Ar,Tr</sub></b>.</p><div className={`report-finding ${result.impact.tone}`}><span>{result.excess > 0 ? "+" : ""}{fixed(result.excess, 0)} dB</span><p><b>{result.impact.label}.</b> This comparison is subject to the acoustic context and an indicative combined uncertainty of ±{fixed(result.uncertainty)} dB.</p></div></div></section>
                 <section className="report-section"><span className="section-no">02</span><div><h3>Standards and method</h3><p>The calculation workflow references the following current UK adoptions and regulatory guidance. The licensed standards remain authoritative and must be consulted by the assessor.</p><div className="standards-table">
                   <a href="https://knowledge.bsigroup.com/products/methods-for-rating-and-assessing-industrial-and-commercial-sound" target="_blank" rel="noreferrer"><span>BS 4142:2014+A1:2019</span><b>Rating and assessment</b><em>Current</em></a>
                   <a href="https://knowledge.bsigroup.com/products/acoustics-attenuation-of-sound-during-propagation-outdoors-engineering-method-for-the-prediction-of-sound-pressure-levels-outdoors" target="_blank" rel="noreferrer"><span>BS ISO 9613-2:2024</span><b>Outdoor propagation</b><em>Current · under review</em></a>
                   <a href="https://knowledge.bsigroup.com/products/acoustics-determination-of-sound-power-levels-of-noise-sources-using-sound-pressure-engineering-methods-for-an-essentially-free-field-over-a-reflecting-plane-2/tracked-changes" target="_blank" rel="noreferrer"><span>BS EN ISO 3744:2026</span><b>Sound power determination</b><em>Current</em></a>
                   <a href="https://knowledge.bsigroup.com/products/acoustics-declaration-and-verification-of-noise-emission-values-of-machinery-and-equipment" target="_blank" rel="noreferrer"><span>BS EN ISO 4871:2009</span><b>Noise emission declaration</b><em>Current</em></a>
+                  <a href="https://knowledge.bsigroup.com/products/road-traffic-noise-reducing-devices-test-method-for-determining-the-acoustic-performance-intrinsic-characteristics-sound-absorption-under-diffuse-sound-field-conditions" target="_blank" rel="noreferrer"><span>BS EN 1793-1:2025</span><b>Barrier absorption test data</b><em>Current</em></a>
                 </div></div></section>
-                <section className="report-section"><span className="section-no">03</span><div><h3>Source and propagation data</h3><div className="report-data-grid"><ReportDatum label="Source LwA" value={`${fixed(result.sourceLwA)} dB`} /><ReportDatum label="Quantity" value={`${quantity} units`} /><ReportDatum label="Distance" value={`${distance} m`} /><ReportDatum label="Directivity Q" value={`${directivity}`} /><ReportDatum label="Ground attenuation" value={`${fixed(ground)} dB`} /><ReportDatum label="Barrier attenuation" value={`${fixed(barrier)} dB`} /></div><table><thead><tr><th>Octave band, Hz</th>{octaveBands.map((band) => <th key={band}>{band}</th>)}</tr></thead><tbody><tr><td>Sound power Lw, dB</td>{bands.map((band, index) => <td key={octaveBands[index]}>{fixed(band)}</td>)}</tr><tr><td>Predicted receptor Lp, dB</td>{result.receiverBands.map((band, index) => <td key={octaveBands[index]}>{fixed(band)}</td>)}</tr></tbody></table></div></section>
-                <section className="report-section"><span className="section-no">04</span><div><h3>BS 4142 calculation record</h3><div className="calculation-record"><span>Specific sound level <b>{fixed(result.specific)} dB</b></span><span>Character correction <b>+{result.characterCorrection} dB</b></span><span>Rating level <b>{fixed(result.rating)} dB</b></span><span>Background sound level <b>{fixed(background)} dB</b></span><span className="total">Rating minus background <b>{result.excess > 0 ? "+" : ""}{fixed(result.excess)} dB</b></span></div><h4>Professional review items</h4><ul className="review-list"><li><span>□</span> Confirm source data, operating condition and applicable equipment noise test code.</li><li><span>□</span> Validate terrain, screening, reflection, ground and meteorological assumptions.</li><li><span>□</span> Establish a representative background level from a documented survey.</li><li><span>□</span> Justify character corrections and evaluate the full acoustic context.</li><li><span>□</span> Complete project-specific uncertainty and mitigation sensitivity analyses.</li></ul></div></section>
+                <section className="report-section"><span className="section-no">03</span><div><h3>Site drawing and geometry</h3><div className="report-data-grid"><ReportDatum label="Drawing" value={planSummary.fileName} /><ReportDatum label="Format" value={planSummary.fileType} /><ReportDatum label="Drawing page" value={`${planSummary.page} of ${planSummary.pageCount}`} /><ReportDatum label="Scale status" value={planSummary.calibrated ? "Two-point calibrated" : "Not calibrated"} /><ReportDatum label="NSR locations" value={`${planSummary.nsrs.length}`} /><ReportDatum label="Acoustic walls" value={`${planSummary.walls.length}`} /></div>{planSummary.nsrs.length > 0 && <><h4>Noise-sensitive receptors</h4><table><thead><tr><th>Reference</th><th>Type</th><th>Assessment height</th></tr></thead><tbody>{planSummary.nsrs.map((nsr) => <tr key={nsr.id}><td>{nsr.label}</td><td>{nsr.receptorType}</td><td>{fixed(nsr.height)} m</td></tr>)}</tbody></table></>}{planSummary.walls.length > 0 && <><h4>Acoustic walls</h4><table><thead><tr><th>Reference</th><th>Construction</th><th>Height</th><th>Face</th><th>DLα</th><th>DLR</th></tr></thead><tbody>{planSummary.walls.map((wall) => <tr key={wall.id}><td>{wall.label}</td><td>{wall.construction}</td><td>{fixed(wall.height)} m</td><td>{wall.surface}</td><td>{wall.absorptionIndex} dB</td><td>{wall.insulationIndex} dB</td></tr>)}</tbody></table></>}</div></section>
+                <section className="report-section"><span className="section-no">04</span><div><h3>Source and propagation data</h3><div className="report-data-grid"><ReportDatum label="Source LwA" value={`${fixed(result.sourceLwA)} dB`} /><ReportDatum label="Quantity" value={`${quantity} units`} /><ReportDatum label="Distance" value={`${distance} m`} /><ReportDatum label="Directivity Q" value={`${directivity}`} /><ReportDatum label="Ground attenuation" value={`${fixed(ground)} dB`} /><ReportDatum label="Barrier attenuation" value={`${fixed(barrier)} dB`} /></div><table><thead><tr><th>Octave band, Hz</th>{octaveBands.map((band) => <th key={band}>{band}</th>)}</tr></thead><tbody><tr><td>Sound power Lw, dB</td>{bands.map((band, index) => <td key={octaveBands[index]}>{fixed(band)}</td>)}</tr><tr><td>Predicted receptor Lp, dB</td>{result.receiverBands.map((band, index) => <td key={octaveBands[index]}>{fixed(band)}</td>)}</tr></tbody></table></div></section>
+                <section className="report-section"><span className="section-no">05</span><div><h3>BS 4142 calculation record</h3><div className="calculation-record"><span>Specific sound level <b>{fixed(result.specific)} dB</b></span><span>Character correction <b>+{result.characterCorrection} dB</b></span><span>Rating level <b>{fixed(result.rating)} dB</b></span><span>Background sound level <b>{fixed(background)} dB</b></span><span className="total">Rating minus background <b>{result.excess > 0 ? "+" : ""}{fixed(result.excess)} dB</b></span></div><h4>Professional review items</h4><ul className="review-list"><li><span>□</span> Confirm source data, operating condition and applicable equipment noise test code.</li><li><span>□</span> Validate imported drawing scale, receptor coordinates and assessment heights.</li><li><span>□</span> Check barrier geometry and declared absorption/insulation data against supplier evidence.</li><li><span>□</span> Validate terrain, screening, reflection, ground and meteorological assumptions.</li><li><span>□</span> Establish a representative background level from a documented survey.</li><li><span>□</span> Justify character corrections and evaluate the full acoustic context.</li><li><span>□</span> Complete project-specific uncertainty and mitigation sensitivity analyses.</li></ul></div></section>
                 <footer className="report-footer"><p><b>Important:</b> This document is a calculation-assisted draft, not a certificate of conformity. It must be checked and signed by a competent acoustic practitioner before planning, permitting, procurement or legal reliance.</p><span>AF-2026-001 · Rev 01</span></footer>
               </article>
             </>
