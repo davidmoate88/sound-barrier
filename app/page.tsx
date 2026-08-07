@@ -15,14 +15,29 @@ type SourceAcousticModel = {
   groundAttenuation: number;
   barrierAttenuation: number;
 };
-type SourceGroup = { name: string; model: SourceAcousticModel };
+type SourceGroup = { name: string; model: SourceAcousticModel; basis?: string; sourceUrl?: string };
 
 const defaultSourceModel: SourceAcousticModel = {
   description: "Equipment noise source",
   bands: [91, 94, 96, 95, 92, 88, 84, 79],
   directivity: 2,
-  groundAttenuation: 2.5,
-  barrierAttenuation: 5,
+  groundAttenuation: 0,
+  barrierAttenuation: 0,
+};
+
+const defaultSourceGroups: Record<string, SourceGroup> = {
+  "pcs-worst-case": {
+    name: "PCS — worst case",
+    model: { description: "Power Conversion System (PCS) — maximum expected output", bands: [81.2, 81.1, 83.6, 76.2, 73, 70.8, 68, 64.1], directivity: 2, groundAttenuation: 0, barrierAttenuation: 0 },
+    basis: "Converted from A-weighted octave-band data: 80 dB LWA overall.",
+    sourceUrl: "https://www.machaire-energystorage.co.uk/media/xfmcsf2e/5511_r01_2025-03-05_machaire-bess-acoustic-assessment_v02-approved.pdf",
+  },
+  "bess-worst-case": {
+    name: "BESS — worst case",
+    model: { description: "Battery Energy Storage System (BESS) — maximum expected output", bands: [82.2, 76.1, 69.6, 64.2, 63, 56.8, 47, 42.1], directivity: 2, groundAttenuation: 0, barrierAttenuation: 0 },
+    basis: "Converted from A-weighted octave-band data: 68 dB LWA overall (68.2 dB from rounded bands).",
+    sourceUrl: "https://www.machaire-energystorage.co.uk/media/xfmcsf2e/5511_r01_2025-03-05_machaire-bess-acoustic-assessment_v02-approved.pdf",
+  },
 };
 
 const toDb = (levels: number[]) =>
@@ -39,7 +54,7 @@ export default function Home() {
   const [modelSourceId, setModelSourceId] = useState("");
   const [modelNsrId, setModelNsrId] = useState("");
   const [sourceModels, setSourceModels] = useState<Record<string, SourceAcousticModel>>({});
-  const [sourceGroups, setSourceGroups] = useState<Record<string, SourceGroup>>({});
+  const [sourceGroups, setSourceGroups] = useState<Record<string, SourceGroup>>(defaultSourceGroups);
   const [sourceGroupAssignments, setSourceGroupAssignments] = useState<Record<string, string>>({});
   const [facade, setFacade] = useState(true);
   const [runtime, setRuntime] = useState(60);
@@ -308,6 +323,7 @@ export default function Home() {
                       {activeSourceGroup && <label className="group-name-field"><span>Group name</span><input value={activeSourceGroup.name} onChange={(event) => setSourceGroups((current) => ({ ...current, [activeSourceGroupId]: { ...current[activeSourceGroupId], name: event.target.value } }))} /></label>}
                       <p>{activeSourceGroup ? <>Spectrum, description and directivity update <b>{Object.values(sourceGroupAssignments).filter((groupId) => groupId === activeSourceGroupId).length} assigned sources</b>. Path attenuation remains individual.</> : "Assign identical equipment to a group to enter its acoustic data once."}</p>
                     </div>
+                    {activeSourceGroup?.basis && <div className="preset-basis"><span>Worst-case preset</span><p>{activeSourceGroup.basis} Values are converted to unweighted octave-band Lw so this tool’s Total A calculation reproduces the published LWA.</p>{activeSourceGroup.sourceUrl && <a href={activeSourceGroup.sourceUrl} target="_blank" rel="noreferrer">Open source assessment ↗</a>}<small>Q2 directivity and zero ground/barrier attenuation are conservative tool defaults, not values stated in the source report. Replace all assumptions with project-specific manufacturer data when known.</small></div>}
                     <label className="field-label" htmlFor="source-description">Equipment description</label>
                     <input id="source-description" className="text-field" value={activeSourceModel.description} onChange={(event) => updateSourceAcoustics(modelSource.id, { description: event.target.value })} />
                     <div className="spectrum-table"><div className="spectrum-row spectrum-head"><span>Octave band</span>{octaveBands.map((band) => <span key={band}>{band >= 1000 ? `${band / 1000}k` : band}</span>)}<span>Total A</span></div><div className="spectrum-row"><span>Lw dB</span>{activeSourceModel.bands.map((value, index) => <input key={octaveBands[index]} aria-label={`${modelSource.label}, ${octaveBands[index]} hertz sound power`} type="number" value={value} onChange={(event) => { const bands = [...activeSourceModel.bands]; bands[index] = Number(event.target.value); updateSourceAcoustics(modelSource.id, { bands }); }} />)}<strong>{fixed(toDb(activeSourceModel.bands.map((level, index) => level + aWeighting[index])))}</strong></div></div>
