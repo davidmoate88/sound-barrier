@@ -18,6 +18,8 @@ export default function Home() {
   const [view, setView] = useState<View>("plan");
   const [project, setProject] = useState("Riverside Energy Centre");
   const [planSummary, setPlanSummary] = useState<PlanSummary>(emptyPlanSummary);
+  const [assessmentNsrId, setAssessmentNsrId] = useState("");
+  const [assessmentSourceId, setAssessmentSourceId] = useState("all");
   const [sourceName, setSourceName] = useState("Packaged air-cooled chiller");
   const [bands, setBands] = useState<number[]>([91, 94, 96, 95, 92, 88, 84, 79]);
   const [quantity, setQuantity] = useState(3);
@@ -37,9 +39,29 @@ export default function Home() {
   const [modelUncertainty, setModelUncertainty] = useState(2.5);
   const [backgroundUncertainty, setBackgroundUncertainty] = useState(1.2);
 
-  const mappedDistance = useMemo(() => planSummary.paths.length
-    ? Math.min(...planSummary.paths.map((path) => path.horizontalDistance))
-    : null, [planSummary.paths]);
+  const assessmentNsr = planSummary.nsrs.find((nsr) => nsr.id === assessmentNsrId) ?? planSummary.nsrs[0];
+  const receptorPaths = useMemo(() => assessmentNsr
+    ? planSummary.paths.filter((path) => path.nsrId === assessmentNsr.id)
+    : [], [assessmentNsr, planSummary.paths]);
+  const assessmentPaths = useMemo(() => assessmentSourceId === "all"
+    ? receptorPaths
+    : receptorPaths.filter((path) => path.sourceId === assessmentSourceId), [assessmentSourceId, receptorPaths]);
+  const assessmentSource = planSummary.sources.find((source) => source.id === assessmentSourceId);
+  const mappedDistance = assessmentPaths.length
+    ? Math.min(...assessmentPaths.map((path) => path.horizontalDistance))
+    : null;
+
+  useEffect(() => {
+    if (!planSummary.nsrs.length) {
+      setAssessmentNsrId("");
+      return;
+    }
+    if (!planSummary.nsrs.some((nsr) => nsr.id === assessmentNsrId)) setAssessmentNsrId(planSummary.nsrs[0].id);
+  }, [assessmentNsrId, planSummary.nsrs]);
+
+  useEffect(() => {
+    if (assessmentSourceId !== "all" && !planSummary.sources.some((source) => source.id === assessmentSourceId)) setAssessmentSourceId("all");
+  }, [assessmentSourceId, planSummary.sources]);
 
   useEffect(() => {
     if (mappedDistance) setDistance(Math.max(1, Math.round(mappedDistance)));
@@ -54,10 +76,16 @@ export default function Home() {
     const directivityCorrection = 10 * Math.log10(Math.max(0.5, directivity));
     const divergence = 20 * Math.log10(Math.max(1, distance)) + 11;
     const facadeCorrection = facade ? 3 : 0;
-    const receiverBands = bands.map((level, index) =>
-      level + quantityGain + directivityCorrection - divergence
-      - atmosphericRate[index] * distance - ground - barrier + facadeCorrection,
-    );
+    const receiverBands = bands.map((level, index) => {
+      if (!assessmentPaths.length) return level + quantityGain + directivityCorrection - divergence
+        - atmosphericRate[index] * distance - ground - barrier + facadeCorrection;
+      return toDb(assessmentPaths.map((path) => {
+        const pathDistance = Math.max(1, path.slantDistance);
+        const pathDivergence = 20 * Math.log10(pathDistance) + 11;
+        return level + directivityCorrection - pathDivergence
+          - atmosphericRate[index] * pathDistance - ground - barrier + facadeCorrection;
+      }));
+    });
     const steadySpecific = toDb(receiverBands.map((level, index) => level + aWeighting[index]));
     const referenceMinutes = period === "day" ? 960 : 900;
     const timeCorrection = 10 * Math.log10(Math.min(runtime, referenceMinutes) / referenceMinutes);
@@ -79,7 +107,7 @@ export default function Home() {
       steadySpecific, timeCorrection, specific, characterCorrection, rating,
       excess, uncertainty, impact, referenceMinutes,
     };
-  }, [bands, quantity, distance, directivity, ground, barrier, facade, runtime, period,
+  }, [bands, quantity, distance, directivity, ground, barrier, facade, runtime, period, assessmentPaths,
     background, tonality, impulsivity, intermittency, otherCharacter,
     sourceUncertainty, modelUncertainty, backgroundUncertainty]);
 
@@ -90,8 +118,8 @@ export default function Home() {
       methodology: ["BS ISO 9613-2:2024", "BS 4142:2014+A1:2019"],
       source: { name: sourceName, octaveBandsHz: octaveBands, soundPowerLevelsDb: bands, quantity },
       sitePlan: planSummary,
-      propagation: { distanceM: distance, directivityQ: directivity, groundAttenuationDb: ground, barrierAttenuationDb: barrier, facadeReflection: facade },
-      assessment: { period, runtimeMinutes: runtime, backgroundLA90Db: background, characterCorrectionDb: result.characterCorrection },
+      propagation: { distanceM: distance, selectedPaths: assessmentPaths, directivityQ: directivity, groundAttenuationDb: ground, barrierAttenuationDb: barrier, facadeReflection: facade },
+      assessment: { receptor: assessmentNsr?.label ?? null, sourceScope: assessmentSource?.label ?? "All mapped sources", period, runtimeMinutes: runtime, backgroundLA90Db: background, characterCorrectionDb: result.characterCorrection },
       results: { specificLAeqDb: +fixed(result.specific), ratingLArTrDb: +fixed(result.rating), excessOverBackgroundDb: +fixed(result.excess), expandedScreeningUncertaintyDb: +fixed(result.uncertainty) },
       notice: "Screening calculation record. Requires review and sign-off by a competent acoustic practitioner before regulatory use.",
     };
@@ -129,26 +157,23 @@ export default function Home() {
         </div>
       </header>
 
-      <div className="workspace">
-        <aside className="rail">
-          <div>
-            <p className="rail-label">Assessment workflow</p>
-            <nav aria-label="Assessment sections">
-              {sections.map((section) => (
-                <button key={section.id} className={`rail-item ${view === section.id ? "active" : ""}`} onClick={() => setView(section.id)}>
-                  <span className="rail-number">{section.number}</span>
-                  <span><strong>{section.label}</strong><small>{section.meta}</small></span>
-                </button>
-              ))}
-            </nav>
-          </div>
-          <div className="standards-note">
-            <span className="note-icon">§</span>
-            <div><strong>Standards register</strong><p>Editions checked 07 Aug 2026</p></div>
-            <span className="status-pill">6 indexed</span>
-          </div>
-        </aside>
+      <div className="workflow-header">
+        <div className="workflow-title"><span>Assessment workflow</span><small>Geometry → model → assessment → report</small></div>
+        <nav aria-label="Assessment sections">
+          {sections.map((section) => (
+            <button key={section.id} className={`rail-item ${view === section.id ? "active" : ""}`} onClick={() => setView(section.id)}>
+              <span className="rail-number">{section.number}</span>
+              <span><strong>{section.label}</strong><small>{section.meta}</small></span>
+            </button>
+          ))}
+        </nav>
+        <div className="standards-note">
+          <span className="note-icon">§</span>
+          <div><strong>Standards register</strong><p>6 editions indexed</p></div>
+        </div>
+      </div>
 
+      <div className="workspace">
         <section className="content">
           <div hidden={view !== "plan"}><PlanWorkspace onChange={setPlanSummary} onContinue={() => setView("model")} /></div>
           {view === "model" && (
@@ -160,7 +185,7 @@ export default function Home() {
 
               <div className="model-grid">
                 <section className="card source-card">
-                  <div className="card-header"><div><p className="eyebrow">Equipment source S-01</p><h2>Sound power spectrum</h2></div><span className="verified-badge">Input data</span></div>
+                  <div className="card-header"><div><p className="eyebrow">{planSummary.sources.length ? `${planSummary.sources.length} mapped equipment source${planSummary.sources.length === 1 ? "" : "s"}` : "Equipment source input"}</p><h2>Sound power spectrum</h2></div><span className="verified-badge">Input data</span></div>
                   <label className="field-label" htmlFor="source-name">Equipment description</label>
                   <input id="source-name" className="text-field" value={sourceName} onChange={(event) => setSourceName(event.target.value)} />
                   <div className="spectrum-table">
@@ -179,17 +204,17 @@ export default function Home() {
                   <div className="site-plan" aria-label="Illustrative plan showing equipment and nearest dwelling">
                     <div className="grid-lines" />
                     <div className="plant-block"><span>PLANT<br />ENCLOSURE</span></div>
-                    <div className="source-point"><b>S-01</b><span>{quantity} × chiller</span></div>
+                    <div className="source-point"><b>{assessmentSource?.label ?? (planSummary.sources.length ? `${planSummary.sources.length} sources` : "S-01")}</b><span>{quantity} × equipment</span></div>
                     <div className="propagation-line"><span>{distance} m</span></div>
                     <div className="barrier-line"><span>{barrier} dB barrier</span></div>
-                    <div className="receptor-building"><i /><i /><span>R-01</span><small>Nearest dwelling</small></div>
+                    <div className="receptor-building"><i /><i /><span>{assessmentNsr?.label ?? "NSR-01"}</span><small>{assessmentNsr?.receptorType ?? "Nearest receptor"}</small></div>
                     <div className="contour c1" /><div className="contour c2" /><div className="contour c3" />
                   </div>
                   <div className="legend"><span><i className="source-dot" /> {planSummary.sources.length || quantity} source{(planSummary.sources.length || quantity) === 1 ? "" : "s"}</span><span><i className="receiver-dot" /> {planSummary.nsrs.length || 1} receptor{planSummary.nsrs.length === 1 ? "" : "s"}</span><span><i className="barrier-key" /> {planSummary.walls.length} barrier{planSummary.walls.length === 1 ? "" : "s"}</span><small>{mappedDistance ? `Nearest mapped horizontal path ${mappedDistance.toFixed(1)} m` : "Complete linked geometry to derive distance"}</small></div>
                 </section>
 
                 <section className="card propagation-card">
-                  <div className="card-header"><div><p className="eyebrow">Path S-01 → R-01</p><h2>Propagation terms</h2></div><span className="equation">Lp = Lw + Dc − A</span></div>
+                  <div className="card-header"><div><p className="eyebrow">{assessmentSource?.label ?? (assessmentPaths.length > 1 ? `${assessmentPaths.length} sources` : "Source")} → {assessmentNsr?.label ?? "receptor"}</p><h2>Propagation terms</h2></div><span className="equation">Lp = Lw + Dc − A</span></div>
                   <div className="slider-stack">
                     <label><span><b>Source distance</b><output>{distance} m</output></span><input type="range" min="5" max="250" value={distance} onChange={(event) => setDistance(Number(event.target.value))} /></label>
                     <label><span><b>Ground attenuation, Agr</b><output>{fixed(ground)} dB</output></span><input type="range" min="0" max="8" step="0.5" value={ground} onChange={(event) => setGround(Number(event.target.value))} /></label>
@@ -204,7 +229,7 @@ export default function Home() {
                 </section>
 
                 <section className="result-card">
-                  <div><p className="eyebrow">Predicted at R-01</p><h2>{fixed(result.specific)}<span>dB L<sub>Aeq,T</sub></span></h2><p>Specific sound over the {period === "day" ? "16-hour day" : "15-minute night"} reference period</p></div>
+                  <div><p className="eyebrow">Predicted at {assessmentNsr?.label ?? "selected receptor"}</p><h2>{fixed(result.specific)}<span>dB L<sub>Aeq,T</sub></span></h2><p>{assessmentPaths.length || quantity} source contribution{(assessmentPaths.length || quantity) === 1 ? "" : "s"} over the {period === "day" ? "16-hour day" : "15-minute night"} reference period</p></div>
                   <div className="result-side"><span className={`impact ${result.impact.tone}`}>{result.impact.code}</span><button onClick={() => setView("assessment")}>Continue to BS 4142 <span>→</span></button></div>
                 </section>
               </div>
@@ -214,16 +239,26 @@ export default function Home() {
           {view === "assessment" && (
             <>
               <div className="page-heading">
-                <div><p className="eyebrow">Rating assessment / Receptor R-01</p><h1>Test the sound in context.</h1><p>Derive the rating level, compare it with the representative background and expose the uncertainty range.</p></div>
+                <div><p className="eyebrow">Rating assessment / {assessmentNsr?.label ?? "No receptor selected"}</p><h1>Test the mapped sound in context.</h1><p>Choose an NSR and assess all mapped sources together, or isolate one source contribution for review.</p></div>
                 <div className="method-chip"><span>Method</span><strong>BS 4142:2014+A1:2019</strong><small>Initial indication before context</small></div>
               </div>
+              <section className="card assessment-scope">
+                <div className="card-header"><div><p className="eyebrow">Mapped assessment scope</p><h2>Noise sources and NSRs</h2></div><span className="verified-badge">{planSummary.paths.length} mapped paths</span></div>
+                <div className="assessment-scope-grid">
+                  <label><span>Noise-sensitive receptor</span><select value={assessmentNsr?.id ?? ""} disabled={!planSummary.nsrs.length} onChange={(event) => setAssessmentNsrId(event.target.value)}>{!planSummary.nsrs.length && <option value="">Add an NSR in Step 1</option>}{planSummary.nsrs.map((nsr) => <option key={nsr.id} value={nsr.id}>{nsr.label} · {nsr.receptorType} · {nsr.height.toFixed(1)} m</option>)}</select></label>
+                  <label><span>Source contribution</span><select value={assessmentSourceId} disabled={!planSummary.sources.length} onChange={(event) => setAssessmentSourceId(event.target.value)}><option value="all">All mapped sources combined</option>{planSummary.sources.map((source) => <option key={source.id} value={source.id}>{source.label} · centre {(source.baseLevel + source.height / 2).toFixed(1)} m</option>)}</select></label>
+                  <div className="scope-stat"><small>Included sources</small><strong>{assessmentPaths.length || (planSummary.paths.length ? 0 : quantity)}</strong><span>{assessmentSourceId === "all" ? "Combined logarithmically" : "Individual contribution"}</span></div>
+                  <div className="scope-stat"><small>Nearest selected path</small><strong>{mappedDistance ? `${mappedDistance.toFixed(1)} m` : "—"}</strong><span>{assessmentNsr ? `${assessmentNsr.label} at ${assessmentNsr.height.toFixed(1)} m` : "Complete linked geometry"}</span></div>
+                </div>
+                {receptorPaths.length > 0 && <div className="assessment-paths" aria-label="Mapped source paths for selected receptor"><span>Inspect contribution</span><button className={assessmentSourceId === "all" ? "active" : ""} onClick={() => setAssessmentSourceId("all")}><b>All sources</b><small>{receptorPaths.length} paths</small></button>{[...receptorPaths].sort((a, b) => a.horizontalDistance - b.horizontalDistance).map((path) => <button key={path.sourceId} className={assessmentSourceId === path.sourceId ? "active" : ""} onClick={() => setAssessmentSourceId(path.sourceId)}><b>{path.sourceLabel}</b><small>{path.horizontalDistance.toFixed(1)} m horizontal · {path.slantDistance.toFixed(1)} m 3D</small></button>)}</div>}
+              </section>
               <div className="assessment-grid">
                 <section className="card assessment-inputs">
                   <div className="card-header"><div><p className="eyebrow">Temporal correction</p><h2>Assessment period</h2></div></div>
                   <div className="segment-control" role="group" aria-label="Assessment period"><button className={period === "day" ? "active" : ""} onClick={() => setPeriod("day")}>Day · 07:00–23:00</button><button className={period === "night" ? "active" : ""} onClick={() => setPeriod("night")}>Night · 23:00–07:00</button></div>
                   <label className="range-field"><span><b>Equipment on-time</b><output>{runtime} min</output></span><input type="range" min="5" max={period === "day" ? 960 : 900} step="5" value={runtime} onChange={(event) => setRuntime(Number(event.target.value))} /></label>
                   <label className="range-field"><span><b>Representative background, L<sub>A90,T</sub></b><output>{background} dB</output></span><input type="range" min="20" max="60" value={background} onChange={(event) => setBackground(Number(event.target.value))} /></label>
-                  <div className="calculation-strip"><span>Steady receptor level <b>{fixed(result.steadySpecific)} dB</b></span><span>On-time correction <b>{fixed(result.timeCorrection)} dB</b></span><span>Specific level <b>{fixed(result.specific)} dB</b></span></div>
+                  <div className="calculation-strip"><span>Steady at {assessmentNsr?.label ?? "receptor"} <b>{fixed(result.steadySpecific)} dB</b></span><span>On-time correction <b>{fixed(result.timeCorrection)} dB</b></span><span>Specific level <b>{fixed(result.specific)} dB</b></span></div>
                 </section>
 
                 <section className="card corrections-card">
@@ -267,7 +302,7 @@ export default function Home() {
                   <p>Environmental Sound Assessment</p><h2>{project || "Untitled project"}</h2>
                   <div className="report-meta"><span><small>Reference</small>AF-2026-001</span><span><small>Revision</small>01</span><span><small>Date</small>07 August 2026</span><span><small>Prepared by</small>Acoustic practitioner</span></div>
                 </header>
-                <section className="report-section"><span className="section-no">01</span><div><h3>Executive summary</h3><p>A model was prepared to predict sound from <b>{quantity} × {sourceName}</b> at {planSummary.nsrs.length ? <><b>{planSummary.nsrs.length}</b> mapped noise-sensitive receptor{planSummary.nsrs.length === 1 ? "" : "s"}</> : "the nearest residential receptor"}. Under the stated favourable propagation assumptions, the specific sound level is <b>{fixed(result.specific)} dB L<sub>Aeq,T</sub></b> and the rating level is <b>{fixed(result.rating)} dB L<sub>Ar,Tr</sub></b>.</p><div className={`report-finding ${result.impact.tone}`}><span>{result.excess > 0 ? "+" : ""}{fixed(result.excess, 0)} dB</span><p><b>{result.impact.label}.</b> This comparison is subject to the acoustic context and an indicative combined uncertainty of ±{fixed(result.uncertainty)} dB.</p></div></div></section>
+                <section className="report-section"><span className="section-no">01</span><div><h3>Executive summary</h3><p>A model was prepared to predict sound from <b>{assessmentPaths.length || quantity} × {sourceName}</b> at <b>{assessmentNsr?.label ?? "the selected receptor"}</b>{assessmentNsr ? ` (${assessmentNsr.receptorType}, ${assessmentNsr.height.toFixed(1)} m assessment height)` : ""}. Under the stated favourable propagation assumptions, the specific sound level is <b>{fixed(result.specific)} dB L<sub>Aeq,T</sub></b> and the rating level is <b>{fixed(result.rating)} dB L<sub>Ar,Tr</sub></b>.</p><div className={`report-finding ${result.impact.tone}`}><span>{result.excess > 0 ? "+" : ""}{fixed(result.excess, 0)} dB</span><p><b>{result.impact.label}.</b> This comparison is subject to the acoustic context and an indicative combined uncertainty of ±{fixed(result.uncertainty)} dB.</p></div></div></section>
                 <section className="report-section"><span className="section-no">02</span><div><h3>Standards and method</h3><p>The calculation workflow references the following current UK adoptions and regulatory guidance. The licensed standards remain authoritative and must be consulted by the assessor.</p><div className="standards-table">
                   <a href="https://knowledge.bsigroup.com/products/methods-for-rating-and-assessing-industrial-and-commercial-sound" target="_blank" rel="noreferrer"><span>BS 4142:2014+A1:2019</span><b>Rating and assessment</b><em>Current</em></a>
                   <a href="https://knowledge.bsigroup.com/products/acoustics-attenuation-of-sound-during-propagation-outdoors-engineering-method-for-the-prediction-of-sound-pressure-levels-outdoors" target="_blank" rel="noreferrer"><span>BS ISO 9613-2:2024</span><b>Outdoor propagation</b><em>Current · under review</em></a>
@@ -276,7 +311,7 @@ export default function Home() {
                   <a href="https://knowledge.bsigroup.com/products/road-traffic-noise-reducing-devices-test-method-for-determining-the-acoustic-performance-intrinsic-characteristics-sound-absorption-under-diffuse-sound-field-conditions" target="_blank" rel="noreferrer"><span>BS EN 1793-1:2025</span><b>Barrier absorption test data</b><em>Current</em></a>
                 </div></div></section>
                 <section className="report-section"><span className="section-no">03</span><div><h3>Linked drawings and 3D geometry</h3><div className="report-data-grid"><ReportDatum label="Detail drawing" value={planSummary.detailDrawing.fileName} /><ReportDatum label="Detail scale" value={planSummary.detailDrawing.calibrated ? "Two-point calibrated" : "Not calibrated"} /><ReportDatum label="3D noise sources" value={`${planSummary.sources.length}`} /><ReportDatum label="Receptor drawing" value={planSummary.siteDrawing.fileName} /><ReportDatum label="Receptor scale" value={planSummary.siteDrawing.calibrated ? "Two-point calibrated" : "Not calibrated"} /><ReportDatum label="Mapped paths" value={`${planSummary.paths.length}`} /></div>{planSummary.sources.length > 0 && <><h4>Three-dimensional noise sources</h4><table><thead><tr><th>Reference</th><th>Footprint W × D</th><th>Base level</th><th>Block height</th><th>Acoustic centre</th></tr></thead><tbody>{planSummary.sources.map((source) => <tr key={source.id}><td>{source.label}</td><td>{fixed(source.width)} × {fixed(source.depth)} m</td><td>{fixed(source.baseLevel)} m</td><td>{fixed(source.height)} m</td><td>{fixed(source.baseLevel + source.height / 2)} m</td></tr>)}</tbody></table></>}{planSummary.nsrs.length > 0 && <><h4>Noise-sensitive receptors</h4><table><thead><tr><th>Reference</th><th>Type</th><th>Assessment height</th></tr></thead><tbody>{planSummary.nsrs.map((nsr) => <tr key={nsr.id}><td>{nsr.label}</td><td>{nsr.receptorType}</td><td>{fixed(nsr.height)} m</td></tr>)}</tbody></table></>}{planSummary.walls.length > 0 && <><h4>Acoustic walls</h4><table><thead><tr><th>Reference</th><th>Construction</th><th>Base</th><th>Height</th><th>Top level</th><th>Face</th><th>DLα / DLR</th></tr></thead><tbody>{planSummary.walls.map((wall) => <tr key={wall.id}><td>{wall.label}</td><td>{wall.construction}</td><td>{fixed(wall.baseLevel)} m</td><td>{fixed(wall.height)} m</td><td>{fixed(wall.baseLevel + wall.height)} m</td><td>{wall.surface}</td><td>{wall.absorptionIndex} / {wall.insulationIndex} dB</td></tr>)}</tbody></table></>}{planSummary.paths.length > 0 && <><h4>Mapped source-to-receptor paths</h4><table><thead><tr><th>Source</th><th>NSR</th><th>Horizontal distance</th><th>3D slant distance</th></tr></thead><tbody>{planSummary.paths.map((path) => <tr key={`${path.sourceId}-${path.nsrId}`}><td>{path.sourceLabel}</td><td>{path.nsrLabel}</td><td>{fixed(path.horizontalDistance)} m</td><td>{fixed(path.slantDistance)} m</td></tr>)}</tbody></table></>}</div></section>
-                <section className="report-section"><span className="section-no">04</span><div><h3>Source and propagation data</h3><div className="report-data-grid"><ReportDatum label="Source LwA" value={`${fixed(result.sourceLwA)} dB`} /><ReportDatum label="Quantity" value={`${quantity} units`} /><ReportDatum label="Distance" value={`${distance} m`} /><ReportDatum label="Directivity Q" value={`${directivity}`} /><ReportDatum label="Ground attenuation" value={`${fixed(ground)} dB`} /><ReportDatum label="Barrier attenuation" value={`${fixed(barrier)} dB`} /></div><table><thead><tr><th>Octave band, Hz</th>{octaveBands.map((band) => <th key={band}>{band}</th>)}</tr></thead><tbody><tr><td>Sound power Lw, dB</td>{bands.map((band, index) => <td key={octaveBands[index]}>{fixed(band)}</td>)}</tr><tr><td>Predicted receptor Lp, dB</td>{result.receiverBands.map((band, index) => <td key={octaveBands[index]}>{fixed(band)}</td>)}</tr></tbody></table></div></section>
+                <section className="report-section"><span className="section-no">04</span><div><h3>Source and propagation data</h3><div className="report-data-grid"><ReportDatum label="Source LwA" value={`${fixed(result.sourceLwA)} dB`} /><ReportDatum label="Included sources" value={`${assessmentPaths.length || quantity}`} /><ReportDatum label="Assessed NSR" value={assessmentNsr?.label ?? "Not mapped"} /><ReportDatum label="Nearest path" value={mappedDistance ? `${mappedDistance.toFixed(1)} m` : `${distance} m`} /><ReportDatum label="Ground attenuation" value={`${fixed(ground)} dB`} /><ReportDatum label="Barrier attenuation" value={`${fixed(barrier)} dB`} /></div><table><thead><tr><th>Octave band, Hz</th>{octaveBands.map((band) => <th key={band}>{band}</th>)}</tr></thead><tbody><tr><td>Sound power Lw, dB</td>{bands.map((band, index) => <td key={octaveBands[index]}>{fixed(band)}</td>)}</tr><tr><td>Predicted receptor Lp, dB</td>{result.receiverBands.map((band, index) => <td key={octaveBands[index]}>{fixed(band)}</td>)}</tr></tbody></table></div></section>
                 <section className="report-section"><span className="section-no">05</span><div><h3>BS 4142 calculation record</h3><div className="calculation-record"><span>Specific sound level <b>{fixed(result.specific)} dB</b></span><span>Character correction <b>+{result.characterCorrection} dB</b></span><span>Rating level <b>{fixed(result.rating)} dB</b></span><span>Background sound level <b>{fixed(background)} dB</b></span><span className="total">Rating minus background <b>{result.excess > 0 ? "+" : ""}{fixed(result.excess)} dB</b></span></div><h4>Professional review items</h4><ul className="review-list"><li><span>□</span> Confirm source data, operating condition and applicable equipment noise test code.</li><li><span>□</span> Validate imported drawing scale, receptor coordinates and assessment heights.</li><li><span>□</span> Check barrier geometry and declared absorption/insulation data against supplier evidence.</li><li><span>□</span> Validate terrain, screening, reflection, ground and meteorological assumptions.</li><li><span>□</span> Establish a representative background level from a documented survey.</li><li><span>□</span> Justify character corrections and evaluate the full acoustic context.</li><li><span>□</span> Complete project-specific uncertainty and mitigation sensitivity analyses.</li></ul></div></section>
                 <footer className="report-footer"><p><b>Important:</b> This document is a calculation-assisted draft, not a certificate of conformity. It must be checked and signed by a competent acoustic practitioner before planning, permitting, procurement or legal reliance.</p><span>AF-2026-001 · Rev 01</span></footer>
               </article>

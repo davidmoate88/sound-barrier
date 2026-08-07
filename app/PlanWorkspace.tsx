@@ -83,6 +83,13 @@ type PlanSource =
   | { kind: "pdf"; document: PDFDocumentProxy; name: string }
   | { kind: "image"; url: string; name: string };
 
+type GeometryDrag =
+  | { type: "source"; id: string; start: Point; origin: Point }
+  | { type: "wall"; id: string; start: Point; points: Point[] }
+  | { type: "wall-point"; id: string; index: number; start: Point; points: Point[] }
+  | { type: "nsr"; id: string; start: Point; origin: Point }
+  | { type: "detail"; start: Point; origin: Point };
+
 const materials = {
   "Timber absorptive cassette": { surface: "Absorptive" as const, absorptionIndex: 8, insulationIndex: 25 },
   "Steel absorptive cassette": { surface: "Absorptive" as const, absorptionIndex: 11, insulationIndex: 30 },
@@ -118,6 +125,8 @@ function drawingSummary(source: PlanSource | null, page: number, pageCount: numb
 export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: PlanSummary) => void; onContinue: () => void }) {
   const detailCanvasRef = useRef<HTMLCanvasElement>(null);
   const siteCanvasRef = useRef<HTMLCanvasElement>(null);
+  const planSurfaceRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<GeometryDrag | null>(null);
   const detailInputRef = useRef<HTMLInputElement>(null);
   const siteInputRef = useRef<HTMLInputElement>(null);
   const [stage, setStage] = useState<Stage>("detail");
@@ -149,6 +158,7 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
   const [rendering, setRendering] = useState(false);
   const [detailPreview, setDetailPreview] = useState("");
   const [focusView, setFocusView] = useState(false);
+  const [movingGeometry, setMovingGeometry] = useState(false);
 
   const activeSource = stage === "detail" ? detailSource : siteSource;
   const activePage = stage === "detail" ? detailPage : sitePage;
@@ -333,9 +343,83 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
     setStage(next); setTool("select"); setSelected(null); setWallPoints([]); setError("");
   }
 
+  function pointFromClient(clientX: number, clientY: number): Point {
+    const rect = planSurfaceRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return { x: Math.min(1, Math.max(0, (clientX - rect.left) / rect.width)), y: Math.min(1, Math.max(0, (clientY - rect.top) / rect.height)) };
+  }
+
   function pointFromEvent(event: PointerEvent<HTMLDivElement>): Point {
     const rect = event.currentTarget.getBoundingClientRect();
     return { x: Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)), y: Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) };
+  }
+
+  function beginGeometryMove(event: PointerEvent<HTMLElement>, type: GeometryDrag["type"], id?: string, pointIndex?: number) {
+    event.stopPropagation();
+    if (tool !== "select") return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const start = pointFromClient(event.clientX, event.clientY);
+    if (type === "source" && id) {
+      const source = sources.find((item) => item.id === id);
+      if (!source) return;
+      dragRef.current = { type, id, start, origin: { x: source.x, y: source.y } };
+      setSelected({ type, id });
+    } else if (type === "wall" && id) {
+      const wall = walls.find((item) => item.id === id);
+      if (!wall) return;
+      dragRef.current = { type, id, start, points: [...(wall.points.length ? wall.points : [wall.a, wall.b])] };
+      setSelected({ type: "wall", id });
+    } else if (type === "wall-point" && id && pointIndex !== undefined) {
+      const wall = walls.find((item) => item.id === id);
+      if (!wall) return;
+      dragRef.current = { type, id, index: pointIndex, start, points: [...(wall.points.length ? wall.points : [wall.a, wall.b])] };
+      setSelected({ type: "wall", id });
+    } else if (type === "nsr" && id) {
+      const nsr = nsrs.find((item) => item.id === id);
+      if (!nsr) return;
+      dragRef.current = { type, id, start, origin: { x: nsr.x, y: nsr.y } };
+      setSelected({ type, id });
+    } else if (type === "detail" && placement) {
+      dragRef.current = { type, start, origin: { x: placement.x, y: placement.y } };
+      setSelected({ type });
+    }
+    if (dragRef.current) setMovingGeometry(true);
+  }
+
+  function moveGeometry(event: PointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current;
+    if (!drag) {
+      setHoverPoint(pointFromEvent(event));
+      return;
+    }
+    event.preventDefault();
+    const point = pointFromEvent(event);
+    const rawDx = point.x - drag.start.x;
+    const rawDy = point.y - drag.start.y;
+    if (drag.type === "source") {
+      updateSource(drag.id, { x: Math.min(0.99, Math.max(0.01, drag.origin.x + rawDx)), y: Math.min(0.99, Math.max(0.01, drag.origin.y + rawDy)) });
+    } else if (drag.type === "nsr") {
+      updateNsr(drag.id, { x: Math.min(0.99, Math.max(0.01, drag.origin.x + rawDx)), y: Math.min(0.99, Math.max(0.01, drag.origin.y + rawDy)) });
+    } else if (drag.type === "detail") {
+      setPlacement((value) => value ? { ...value, x: Math.min(0.99, Math.max(0.01, drag.origin.x + rawDx)), y: Math.min(0.99, Math.max(0.01, drag.origin.y + rawDy)) } : value);
+    } else if (drag.type === "wall-point") {
+      const points = drag.points.map((item, index) => index === drag.index ? point : item);
+      updateWall(drag.id, { points, a: points[0], b: points[points.length - 1] });
+    } else {
+      const minX = Math.min(...drag.points.map((item) => item.x));
+      const maxX = Math.max(...drag.points.map((item) => item.x));
+      const minY = Math.min(...drag.points.map((item) => item.y));
+      const maxY = Math.max(...drag.points.map((item) => item.y));
+      const dx = Math.min(1 - maxX, Math.max(-minX, rawDx));
+      const dy = Math.min(1 - maxY, Math.max(-minY, rawDy));
+      const points = drag.points.map((item) => ({ x: item.x + dx, y: item.y + dy }));
+      updateWall(drag.id, { points, a: points[0], b: points[points.length - 1] });
+    }
+  }
+
+  function endGeometryMove() {
+    dragRef.current = null;
+    setMovingGeometry(false);
   }
 
   function handlePlanPointer(event: PointerEvent<HTMLDivElement>) {
@@ -478,7 +562,7 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
               <ToolButton active={tool === "nsr"} icon="◎" label="Place NSR" shortcut="R" disabled={!sitePpm} onClick={() => setTool("nsr")} />
             </>}
           </div>
-          <div className="workflow-hint"><span>{tool === "wall" ? wallPoints.length + 1 : tool === "calibrate" ? "2" : "•"}</span><p>{tool === "calibrate" ? "Select two points with a known real distance." : tool === "source" ? "Click the equipment centre, then define its 3D dimensions." : tool === "wall" ? "Click each change of direction. Finish when the full wall line is drawn." : tool === "detail" ? "Click where the centre of the detail model belongs." : tool === "nsr" ? "Click the NSR location on the wider plan." : "Select an object to edit its geometry and levels."}</p></div>
+          <div className="workflow-hint"><span>{tool === "wall" ? wallPoints.length + 1 : tool === "calibrate" ? "2" : "•"}</span><p>{tool === "calibrate" ? "Select two points with a known real distance." : tool === "source" ? "Click the equipment centre, then define its 3D dimensions." : tool === "wall" ? "Click each change of direction. Finish when the full wall line is drawn." : tool === "detail" ? "Click where the centre of the detail model belongs." : tool === "nsr" ? "Click the NSR location on the wider plan." : "Select and drag sources, complete walls, the linked detail or NSRs to reposition them."}</p></div>
           {tool === "wall" && <div className="wall-draft-controls"><button className="button primary" disabled={wallPoints.length < 2} onClick={finishWall}>Finish wall</button><button className="text-button" disabled={!wallPoints.length} onClick={() => setWallPoints((points) => points.slice(0, -1))}>Undo point</button><small>{wallPoints.length} point{wallPoints.length === 1 ? "" : "s"} selected</small></div>}
           <div className="object-counts three"><span><b>{sources.length}</b> sources</span><span><b>{walls.length}</b> walls</span><span><b>{nsrs.length}</b> NSRs</span></div>
           <button className="text-button danger" onClick={stage === "detail" ? resetDetailGeometry : resetSiteGeometry}>Clear {stage} geometry</button>
@@ -488,23 +572,23 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
           <div className="drawing-toolbar"><div><strong>{activeSource?.name ?? `No ${stage} drawing selected`}</strong>{activeSource && <small>{activeSource.kind === "pdf" ? `PDF · page ${activePage} of ${activePageCount}` : "Raster image"}</small>}</div><div className="drawing-controls">{tool === "wall" && wallPoints.length >= 2 && <button className="finish-wall-toolbar" onClick={finishWall}>Finish wall</button>}{activeSource?.kind === "pdf" && <><button disabled={activePage <= 1} onClick={() => changePage(-1)}>←</button><span>{activePage} / {activePageCount}</span><button disabled={activePage >= activePageCount} onClick={() => changePage(1)}>→</button></>}<label><span>Zoom</span><input aria-label="Drawing zoom" type="range" min="35" max="180" value={activeZoom} onChange={(event) => stage === "detail" ? setDetailZoom(Number(event.target.value)) : setSiteZoom(Number(event.target.value))} /><output>{activeZoom}%</output></label><button className="focus-view-button" onClick={() => setFocusView((value) => !value)}>{focusView ? "Exit large view" : "Large view"}</button></div></div>
           <div className={`drawing-viewport tool-${tool}`} onDragOver={(event) => event.preventDefault()} onDrop={(event: DragEvent<HTMLDivElement>) => { event.preventDefault(); const file = event.dataTransfer.files[0]; if (file) void loadFile(stage, file); }}>
             {!activeSource && <div className="drawing-empty" onClick={() => activeInputRef.current?.click()} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") activeInputRef.current?.click(); }}><span className="empty-plan-mark">＋</span><h2>Drop the {stage === "detail" ? "detail" : "wider site"} drawing here</h2><p>{stage === "detail" ? "Use the close-up plan where equipment and barriers can be drawn accurately." : "Use the wider plan containing surrounding noise-sensitive receptors."}</p><button className="button primary">Choose a file</button><small>Your drawing stays in this browser session.</small></div>}
-            {activeSource && <div className="plan-surface" tabIndex={0} style={{ width: displaySize.width, height: displaySize.height }} onPointerDown={handlePlanPointer} onKeyDown={(event) => { if (tool === "wall" && event.key === "Enter" && wallPoints.length >= 2) finishWall(); if (tool === "wall" && event.key === "Escape") setWallPoints([]); }} onPointerMove={(event) => setHoverPoint(pointFromEvent(event))} onPointerLeave={() => setHoverPoint(null)}>
+            {activeSource && <div ref={planSurfaceRef} className={`plan-surface ${movingGeometry ? "moving-geometry" : ""}`} tabIndex={0} style={{ width: displaySize.width, height: displaySize.height }} onPointerDown={handlePlanPointer} onKeyDown={(event) => { if (tool === "wall" && event.key === "Enter" && wallPoints.length >= 2) finishWall(); if (tool === "wall" && event.key === "Escape") setWallPoints([]); }} onPointerMove={moveGeometry} onPointerUp={endGeometryMove} onPointerCancel={endGeometryMove} onPointerLeave={() => { if (!dragRef.current) setHoverPoint(null); }}>
               <canvas ref={activeCanvasRef} className="plan-canvas" /><div className="drawing-wash" />
               {activeCalibration.map((point, index) => <span key={index} className="calibration-point" style={{ left: point.x * displaySize.width, top: point.y * displaySize.height }}>{index + 1}</span>)}
               {activeCalibration.length === 2 && <Line className="calibration-line" a={activeCalibration[0]} b={activeCalibration[1]} size={displaySize} label={activePpm ? `${activeKnownDistance} m` : "Known distance"} />}
               {stage === "detail" && <>
-                {sources.map((source) => <SourceBlock key={source.id} source={source} size={displaySize} ppm={detailPpm} zoom={detailZoom} selected={selected?.id === source.id} onClick={() => { setSelected({ type: "source", id: source.id }); setTool("select"); }} />)}
-                {walls.flatMap((wall) => { const points = wall.points.length ? wall.points : [wall.a, wall.b]; return points.slice(1).map((point, index) => <Line key={`${wall.id}-${index}`} className={`wall-object ${selected?.id === wall.id ? "selected" : ""}`} a={points[index]} b={point} size={displaySize} label={index === 0 ? `${wall.label} · ${wallLength(wall)?.toFixed(1) ?? "—"} m · ${wall.baseLevel + wall.height} m top` : wall.label} onClick={() => { setSelected({ type: "wall", id: wall.id }); setTool("select"); }} />); })}
-                {selectedWall && (selectedWall.points.length ? selectedWall.points : [selectedWall.a, selectedWall.b]).map((point, index) => <span key={index} className="wall-vertex" style={{ left: point.x * displaySize.width, top: point.y * displaySize.height }}>{index + 1}</span>)}
+                {sources.map((source) => <SourceBlock key={source.id} source={source} size={displaySize} ppm={detailPpm} zoom={detailZoom} selected={selected?.id === source.id} onPointerDown={(event) => beginGeometryMove(event, "source", source.id)} onClick={() => { setSelected({ type: "source", id: source.id }); setTool("select"); }} />)}
+                {walls.flatMap((wall) => { const points = wall.points.length ? wall.points : [wall.a, wall.b]; return points.slice(1).map((point, index) => <Line key={`${wall.id}-${index}`} className={`wall-object ${selected?.id === wall.id ? "selected" : ""}`} a={points[index]} b={point} size={displaySize} label={index === 0 ? `${wall.label} · ${wallLength(wall)?.toFixed(1) ?? "—"} m · ${wall.baseLevel + wall.height} m top` : wall.label} onPointerDown={(event) => beginGeometryMove(event, "wall", wall.id)} onClick={() => { setSelected({ type: "wall", id: wall.id }); setTool("select"); }} />); })}
+                {selectedWall && (selectedWall.points.length ? selectedWall.points : [selectedWall.a, selectedWall.b]).map((point, index) => <button key={index} className="wall-vertex" style={{ left: point.x * displaySize.width, top: point.y * displaySize.height }} onPointerDown={(event) => beginGeometryMove(event, "wall-point", selectedWall.id, index)} aria-label={`Move ${selectedWall.label} point ${index + 1}`}>{index + 1}</button>)}
                 {wallPoints.slice(1).map((point, index) => <Line key={index} className="wall-preview wall-preview-fixed" a={wallPoints[index]} b={point} size={displaySize} label={`Point ${index + 2}`} />)}
                 {wallPoints.map((point, index) => <span key={index} className="wall-draft-point" style={{ left: point.x * displaySize.width, top: point.y * displaySize.height }}>{index + 1}</span>)}
                 {wallPoints.length > 0 && hoverPoint && <Line className="wall-preview" a={wallPoints[wallPoints.length - 1]} b={hoverPoint} size={displaySize} label="Next point" />}
               </>}
               {stage === "site" && <>
-                {placement && <button className={`detail-placement ${selected?.type === "detail" ? "selected" : ""}`} style={{ left: placement.x * displaySize.width, top: placement.y * displaySize.height, width: Math.max(65, placement.width * sitePpm * siteZoom / 100), height: Math.max(50, placement.depth * sitePpm * siteZoom / 100), transform: `translate(-50%,-50%) rotate(${placement.rotation}deg)`, backgroundImage: detailPreview ? `url(${detailPreview})` : undefined }} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); setSelected({ type: "detail" }); setTool("select"); }}><span>DETAIL MODEL</span><small>{sources.length} sources · {walls.length} walls</small></button>}
+                {placement && <button className={`detail-placement ${selected?.type === "detail" ? "selected" : ""}`} style={{ left: placement.x * displaySize.width, top: placement.y * displaySize.height, width: Math.max(65, placement.width * sitePpm * siteZoom / 100), height: Math.max(50, placement.depth * sitePpm * siteZoom / 100), transform: `translate(-50%,-50%) rotate(${placement.rotation}deg)`, backgroundImage: detailPreview ? `url(${detailPreview})` : undefined }} onPointerDown={(event) => beginGeometryMove(event, "detail")} onClick={(event) => { event.stopPropagation(); setSelected({ type: "detail" }); setTool("select"); }}><span>DETAIL MODEL</span><small>{sources.length} sources · {walls.length} walls</small></button>}
                 {mappedSources.map((source) => <span key={source.id} className="mapped-source" style={{ left: source.siteX * displaySize.width, top: source.siteY * displaySize.height }} title={`${source.label} mapped from detail`} />)}
                 {(selectedNsr ? selectedPaths : nsrs.map((nsr) => paths.filter((path) => path.nsrId === nsr.id).sort((a, b) => a.horizontalDistance - b.horizontalDistance)[0]).filter((path): path is PathDatum => Boolean(path))).map((path) => { const source = mappedSources.find((item) => item.id === path.sourceId); const nsr = nsrs.find((item) => item.id === path.nsrId); return source && nsr ? <Line key={`${path.sourceId}-${path.nsrId}`} className="path-object" a={{ x: source.siteX, y: source.siteY }} b={nsr} size={displaySize} label={`${path.horizontalDistance.toFixed(1)} m`} /> : null; })}
-                {nsrs.map((nsr) => <button key={nsr.id} className={`nsr-marker ${selected?.id === nsr.id ? "selected" : ""}`} style={{ left: nsr.x * displaySize.width, top: nsr.y * displaySize.height }} onPointerDown={(event) => event.stopPropagation()} onClick={() => { setSelected({ type: "nsr", id: nsr.id }); setTool("select"); }}><i /><b>{nsr.label}</b><small>{nsr.height.toFixed(1)} m</small></button>)}
+                {nsrs.map((nsr) => <button key={nsr.id} className={`nsr-marker ${selected?.id === nsr.id ? "selected" : ""}`} style={{ left: nsr.x * displaySize.width, top: nsr.y * displaySize.height }} onPointerDown={(event) => beginGeometryMove(event, "nsr", nsr.id)} onClick={() => { setSelected({ type: "nsr", id: nsr.id }); setTool("select"); }}><i /><b>{nsr.label}</b><small>{nsr.height.toFixed(1)} m</small></button>)}
               </>}
               {rendering && <div className="rendering-state">Rendering drawing…</div>}
             </div>}
@@ -548,18 +632,18 @@ function ToolButton({ active, icon, label, shortcut, disabled, onClick }: { acti
   return <button className={active ? "active" : ""} disabled={disabled} onClick={onClick}><span>{icon}</span><b>{label}</b><small>{shortcut}</small></button>;
 }
 
-function SourceBlock({ source, size, ppm, zoom, selected, onClick }: { source: NoiseSource; size: { width: number; height: number }; ppm: number; zoom: number; selected: boolean; onClick: () => void }) {
+function SourceBlock({ source, size, ppm, zoom, selected, onPointerDown, onClick }: { source: NoiseSource; size: { width: number; height: number }; ppm: number; zoom: number; selected: boolean; onPointerDown: (event: PointerEvent<HTMLButtonElement>) => void; onClick: () => void }) {
   const width = Math.max(28, source.width * ppm * zoom / 100);
   const depth = Math.max(22, source.depth * ppm * zoom / 100);
   const rise = Math.min(36, Math.max(8, source.height * 7));
   const style = { left: source.x * size.width, top: source.y * size.height, width, height: depth, transform: `translate(-50%,-50%) rotate(${source.rotation}deg)`, "--block-rise": `${rise}px` } as CSSProperties;
-  return <button className={`source-block ${selected ? "selected" : ""}`} style={style} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onClick(); }}><i /><b>{source.label}</b><small>{source.baseLevel.toFixed(1)}–{(source.baseLevel + source.height).toFixed(1)} m</small></button>;
+  return <button className={`source-block ${selected ? "selected" : ""}`} style={style} onPointerDown={onPointerDown} onClick={(event) => { event.stopPropagation(); onClick(); }}><i /><b>{source.label}</b><small>{source.baseLevel.toFixed(1)}–{(source.baseLevel + source.height).toFixed(1)} m</small></button>;
 }
 
-function Line({ a, b, size, label, className, onClick }: { a: Point; b: Point; size: { width: number; height: number }; label: string; className: string; onClick?: () => void }) {
+function Line({ a, b, size, label, className, onPointerDown, onClick }: { a: Point; b: Point; size: { width: number; height: number }; label: string; className: string; onPointerDown?: (event: PointerEvent<HTMLButtonElement>) => void; onClick?: () => void }) {
   const dx = (b.x - a.x) * size.width;
   const dy = (b.y - a.y) * size.height;
   const length = Math.hypot(dx, dy);
   const angle = Math.atan2(dy, dx) * 180 / Math.PI;
-  return <button type="button" className={className} style={{ left: a.x * size.width, top: a.y * size.height, width: length, transform: `rotate(${angle}deg)` }} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onClick?.(); }} aria-label={label}><i /><span>{label}</span></button>;
+  return <button type="button" className={className} style={{ left: a.x * size.width, top: a.y * size.height, width: length, transform: `rotate(${angle}deg)` }} onPointerDown={(event) => { event.stopPropagation(); onPointerDown?.(event); }} onClick={(event) => { event.stopPropagation(); onClick?.(); }} aria-label={label}><i /><span>{label}</span></button>;
 }
