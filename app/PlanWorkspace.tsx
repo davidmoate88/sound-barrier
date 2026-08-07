@@ -36,6 +36,7 @@ export type AcousticWall = {
   label: string;
   a: Point;
   b: Point;
+  points: Point[];
   height: number;
   baseLevel: number;
   construction: string;
@@ -141,12 +142,13 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
   const [walls, setWalls] = useState<AcousticWall[]>([]);
   const [nsrs, setNsrs] = useState<Nsr[]>([]);
   const [placement, setPlacement] = useState<DetailPlacement | null>(null);
-  const [wallStart, setWallStart] = useState<Point | null>(null);
+  const [wallPoints, setWallPoints] = useState<Point[]>([]);
   const [hoverPoint, setHoverPoint] = useState<Point | null>(null);
   const [selected, setSelected] = useState<{ type: "source" | "wall" | "nsr" | "detail"; id?: string } | null>(null);
   const [error, setError] = useState("");
   const [rendering, setRendering] = useState(false);
   const [detailPreview, setDetailPreview] = useState("");
+  const [focusView, setFocusView] = useState(false);
 
   const activeSource = stage === "detail" ? detailSource : siteSource;
   const activePage = stage === "detail" ? detailPage : sitePage;
@@ -266,7 +268,13 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
       context.lineCap = "round";
       context.lineWidth = Math.max(5, canvas.width / 220);
       context.strokeStyle = "#a8c820";
-      walls.forEach((wall) => { context.beginPath(); context.moveTo(wall.a.x * canvas.width, wall.a.y * canvas.height); context.lineTo(wall.b.x * canvas.width, wall.b.y * canvas.height); context.stroke(); });
+      walls.forEach((wall) => {
+        const points = wall.points.length ? wall.points : [wall.a, wall.b];
+        context.beginPath();
+        context.moveTo(points[0].x * canvas.width, points[0].y * canvas.height);
+        points.slice(1).forEach((point) => context.lineTo(point.x * canvas.width, point.y * canvas.height));
+        context.stroke();
+      });
       sources.forEach((source) => {
         const w = Math.max(14, source.width * detailPpm);
         const h = Math.max(14, source.depth * detailPpm);
@@ -314,7 +322,7 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
   }
 
   function resetDetailGeometry() {
-    setDetailCalibration([]); setDetailPpm(0); setSources([]); setWalls([]); setWallStart(null); setPlacement(null); setSelected(null);
+    setDetailCalibration([]); setDetailPpm(0); setSources([]); setWalls([]); setWallPoints([]); setPlacement(null); setSelected(null);
   }
 
   function resetSiteGeometry() {
@@ -322,7 +330,7 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
   }
 
   function switchStage(next: Stage) {
-    setStage(next); setTool("select"); setSelected(null); setWallStart(null); setError("");
+    setStage(next); setTool("select"); setSelected(null); setWallPoints([]); setError("");
   }
 
   function pointFromEvent(event: PointerEvent<HTMLDivElement>): Point {
@@ -344,10 +352,8 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
       setSources((value) => [...value, source]); setSelected({ type: "source", id: source.id }); setTool("select"); return;
     }
     if (stage === "detail" && tool === "wall") {
-      if (!wallStart) { setWallStart(point); return; }
-      const material = materials["Timber absorptive cassette"];
-      const wall: AcousticWall = { id: crypto.randomUUID(), label: `AW-${String(walls.length + 1).padStart(2, "0")}`, a: wallStart, b: point, height: 3, baseLevel: 0, construction: "Timber absorptive cassette", surface: material.surface, absorptionIndex: material.absorptionIndex, insulationIndex: material.insulationIndex };
-      setWalls((value) => [...value, wall]); setSelected({ type: "wall", id: wall.id }); setWallStart(null); setTool("select"); return;
+      setWallPoints((value) => [...value, point]);
+      return;
     }
     if (stage === "site" && tool === "detail") {
       const next = placement ? { ...placement, x: point.x, y: point.y } : { x: point.x, y: point.y, width: Math.max(8, detailSize.width / Math.max(1, detailPpm)), depth: Math.max(6, detailSize.height / Math.max(1, detailPpm)), rotation: 0 };
@@ -367,7 +373,7 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
   }
 
   function changePage(delta: number) {
-    const hasGeometry = stage === "detail" ? detailCalibration.length || sources.length || walls.length : siteCalibration.length || nsrs.length || !!placement;
+    const hasGeometry = stage === "detail" ? detailCalibration.length || sources.length || walls.length || wallPoints.length : siteCalibration.length || nsrs.length || !!placement;
     if (hasGeometry) { setError("Clear this drawing's geometry before changing PDF pages."); return; }
     if (stage === "detail") setDetailPage((value) => Math.min(detailPageCount, Math.max(1, value + delta)));
     else setSitePage((value) => Math.min(sitePageCount, Math.max(1, value + delta)));
@@ -376,6 +382,43 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
   function updateSource(id: string, patch: Partial<NoiseSource>) { setSources((value) => value.map((item) => item.id === id ? { ...item, ...patch } : item)); }
   function updateNsr(id: string, patch: Partial<Nsr>) { setNsrs((value) => value.map((item) => item.id === id ? { ...item, ...patch } : item)); }
   function updateWall(id: string, patch: Partial<AcousticWall>) { setWalls((value) => value.map((item) => item.id === id ? { ...item, ...patch } : item)); }
+
+  function finishWall() {
+    if (wallPoints.length < 2) {
+      setError("Add at least two wall points before finishing the wall.");
+      return;
+    }
+    const material = materials["Timber absorptive cassette"];
+    const wall: AcousticWall = {
+      id: crypto.randomUUID(),
+      label: `AW-${String(walls.length + 1).padStart(2, "0")}`,
+      a: wallPoints[0],
+      b: wallPoints[wallPoints.length - 1],
+      points: wallPoints,
+      height: 3,
+      baseLevel: 0,
+      construction: "Timber absorptive cassette",
+      surface: material.surface,
+      absorptionIndex: material.absorptionIndex,
+      insulationIndex: material.insulationIndex,
+    };
+    setWalls((value) => [...value, wall]);
+    setSelected({ type: "wall", id: wall.id });
+    setWallPoints([]);
+    setTool("select");
+  }
+
+  function duplicateSource(source: NoiseSource) {
+    const duplicate: NoiseSource = {
+      ...source,
+      id: crypto.randomUUID(),
+      label: `S-${String(sources.length + 1).padStart(2, "0")}`,
+      x: Math.min(0.98, source.x + 24 / detailSize.width),
+      y: Math.min(0.98, source.y + 24 / detailSize.height),
+    };
+    setSources((value) => [...value, duplicate]);
+    setSelected({ type: "source", id: duplicate.id });
+  }
 
   function deleteSelected() {
     if (!selected) return;
@@ -396,6 +439,12 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
     return Math.hypot((b.x - a.x) * detailSize.width, (b.y - a.y) * detailSize.height) / ppm;
   }
 
+  function wallLength(wall: AcousticWall) {
+    const points = wall.points.length ? wall.points : [wall.a, wall.b];
+    if (!detailPpm) return null;
+    return points.slice(1).reduce((total, point, index) => total + (realLength(points[index], point) ?? 0), 0);
+  }
+
   const stageReady = stage === "detail" ? detailPpm > 0 : sitePpm > 0;
   const workflowReady = detailPpm > 0 && sources.length > 0 && sitePpm > 0 && !!placement && nsrs.length > 0;
 
@@ -412,40 +461,44 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
         <button className={stage === "site" ? "active" : ""} onClick={() => switchStage("site")}><span>02</span><b>Receptor plan</b><small>Placed detail and NSRs</small><i className={sitePpm && placement && nsrs.length ? "done" : ""} /></button>
       </div>
 
-      <div className="plan-workspace linked-workspace">
+      <div className={`plan-workspace linked-workspace ${focusView ? "focus-view" : ""}`}>
         <aside className="plan-tools card">
           <div className="card-header"><div><p className="eyebrow">{stage === "detail" ? "Detailed arrangement" : "Wider site context"}</p><h2>{stage === "detail" ? "Source geometry" : "Receptor geometry"}</h2></div></div>
           <input ref={detailInputRef} className="visually-hidden" type="file" accept="application/pdf,image/png,image/jpeg,image/webp,.pdf,.png,.jpg,.jpeg,.webp" onChange={(event) => { const file = event.target.files?.[0]; if (file) void loadFile("detail", file); }} />
           <input ref={siteInputRef} className="visually-hidden" type="file" accept="application/pdf,image/png,image/jpeg,image/webp,.pdf,.png,.jpg,.jpeg,.webp" onChange={(event) => { const file = event.target.files?.[0]; if (file) void loadFile("site", file); }} />
           <button className="import-button" onClick={() => activeInputRef.current?.click()}><span>↑</span><b>{activeSource ? `Replace ${stage} drawing` : `Import ${stage} drawing`}</b><small>PDF, PNG, JPEG or WebP</small></button>
           <div className="tool-list" role="group" aria-label="Drawing tools">
-            <ToolButton active={tool === "select"} icon="↖" label="Select" shortcut="V" onClick={() => { setTool("select"); setWallStart(null); }} />
-            <ToolButton active={tool === "calibrate"} icon="↔" label="Set scale" shortcut="S" onClick={() => { setTool("calibrate"); stage === "detail" ? setDetailCalibration([]) : setSiteCalibration([]); stage === "detail" ? setDetailPpm(0) : setSitePpm(0); setWallStart(null); }} />
+            <ToolButton active={tool === "select"} icon="↖" label="Select" shortcut="V" onClick={() => { setTool("select"); setWallPoints([]); }} />
+            <ToolButton active={tool === "calibrate"} icon="↔" label="Set scale" shortcut="S" onClick={() => { setTool("calibrate"); stage === "detail" ? setDetailCalibration([]) : setSiteCalibration([]); stage === "detail" ? setDetailPpm(0) : setSitePpm(0); setWallPoints([]); }} />
             {stage === "detail" ? <>
               <ToolButton active={tool === "source"} icon="▰" label="3D noise source" shortcut="N" disabled={!detailPpm} onClick={() => setTool("source")} />
-              <ToolButton active={tool === "wall"} icon="╱" label="Acoustic wall" shortcut="W" disabled={!detailPpm} onClick={() => setTool("wall")} />
+              <ToolButton active={tool === "wall"} icon="╱" label="Acoustic wall" shortcut="W" disabled={!detailPpm} onClick={() => { setTool("wall"); setWallPoints([]); setSelected(null); }} />
             </> : <>
               <ToolButton active={tool === "detail"} icon="▣" label={placement ? "Move detail model" : "Place detail model"} shortcut="D" disabled={!sitePpm || !detailSource || !sources.length} onClick={() => setTool("detail")} />
               <ToolButton active={tool === "nsr"} icon="◎" label="Place NSR" shortcut="R" disabled={!sitePpm} onClick={() => setTool("nsr")} />
             </>}
           </div>
-          <div className="workflow-hint"><span>{tool === "wall" ? wallStart ? "2" : "1" : tool === "calibrate" ? "2" : "•"}</span><p>{tool === "calibrate" ? "Select two points with a known real distance." : tool === "source" ? "Click the equipment centre, then define its 3D dimensions." : tool === "wall" ? wallStart ? "Click the wall end point." : "Click the wall start point." : tool === "detail" ? "Click where the centre of the detail model belongs." : tool === "nsr" ? "Click the NSR location on the wider plan." : "Select an object to edit its geometry and levels."}</p></div>
+          <div className="workflow-hint"><span>{tool === "wall" ? wallPoints.length + 1 : tool === "calibrate" ? "2" : "•"}</span><p>{tool === "calibrate" ? "Select two points with a known real distance." : tool === "source" ? "Click the equipment centre, then define its 3D dimensions." : tool === "wall" ? "Click each change of direction. Finish when the full wall line is drawn." : tool === "detail" ? "Click where the centre of the detail model belongs." : tool === "nsr" ? "Click the NSR location on the wider plan." : "Select an object to edit its geometry and levels."}</p></div>
+          {tool === "wall" && <div className="wall-draft-controls"><button className="button primary" disabled={wallPoints.length < 2} onClick={finishWall}>Finish wall</button><button className="text-button" disabled={!wallPoints.length} onClick={() => setWallPoints((points) => points.slice(0, -1))}>Undo point</button><small>{wallPoints.length} point{wallPoints.length === 1 ? "" : "s"} selected</small></div>}
           <div className="object-counts three"><span><b>{sources.length}</b> sources</span><span><b>{walls.length}</b> walls</span><span><b>{nsrs.length}</b> NSRs</span></div>
           <button className="text-button danger" onClick={stage === "detail" ? resetDetailGeometry : resetSiteGeometry}>Clear {stage} geometry</button>
         </aside>
 
         <section className="drawing-card">
-          <div className="drawing-toolbar"><div><strong>{activeSource?.name ?? `No ${stage} drawing selected`}</strong>{activeSource && <small>{activeSource.kind === "pdf" ? `PDF · page ${activePage} of ${activePageCount}` : "Raster image"}</small>}</div><div className="drawing-controls">{activeSource?.kind === "pdf" && <><button disabled={activePage <= 1} onClick={() => changePage(-1)}>←</button><span>{activePage} / {activePageCount}</span><button disabled={activePage >= activePageCount} onClick={() => changePage(1)}>→</button></>}<label><span>Zoom</span><input aria-label="Drawing zoom" type="range" min="45" max="140" value={activeZoom} onChange={(event) => stage === "detail" ? setDetailZoom(Number(event.target.value)) : setSiteZoom(Number(event.target.value))} /><output>{activeZoom}%</output></label></div></div>
+          <div className="drawing-toolbar"><div><strong>{activeSource?.name ?? `No ${stage} drawing selected`}</strong>{activeSource && <small>{activeSource.kind === "pdf" ? `PDF · page ${activePage} of ${activePageCount}` : "Raster image"}</small>}</div><div className="drawing-controls">{tool === "wall" && wallPoints.length >= 2 && <button className="finish-wall-toolbar" onClick={finishWall}>Finish wall</button>}{activeSource?.kind === "pdf" && <><button disabled={activePage <= 1} onClick={() => changePage(-1)}>←</button><span>{activePage} / {activePageCount}</span><button disabled={activePage >= activePageCount} onClick={() => changePage(1)}>→</button></>}<label><span>Zoom</span><input aria-label="Drawing zoom" type="range" min="35" max="180" value={activeZoom} onChange={(event) => stage === "detail" ? setDetailZoom(Number(event.target.value)) : setSiteZoom(Number(event.target.value))} /><output>{activeZoom}%</output></label><button className="focus-view-button" onClick={() => setFocusView((value) => !value)}>{focusView ? "Exit large view" : "Large view"}</button></div></div>
           <div className={`drawing-viewport tool-${tool}`} onDragOver={(event) => event.preventDefault()} onDrop={(event: DragEvent<HTMLDivElement>) => { event.preventDefault(); const file = event.dataTransfer.files[0]; if (file) void loadFile(stage, file); }}>
             {!activeSource && <div className="drawing-empty" onClick={() => activeInputRef.current?.click()} role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === "Enter") activeInputRef.current?.click(); }}><span className="empty-plan-mark">＋</span><h2>Drop the {stage === "detail" ? "detail" : "wider site"} drawing here</h2><p>{stage === "detail" ? "Use the close-up plan where equipment and barriers can be drawn accurately." : "Use the wider plan containing surrounding noise-sensitive receptors."}</p><button className="button primary">Choose a file</button><small>Your drawing stays in this browser session.</small></div>}
-            {activeSource && <div className="plan-surface" style={{ width: displaySize.width, height: displaySize.height }} onPointerDown={handlePlanPointer} onPointerMove={(event) => setHoverPoint(pointFromEvent(event))} onPointerLeave={() => setHoverPoint(null)}>
+            {activeSource && <div className="plan-surface" tabIndex={0} style={{ width: displaySize.width, height: displaySize.height }} onPointerDown={handlePlanPointer} onKeyDown={(event) => { if (tool === "wall" && event.key === "Enter" && wallPoints.length >= 2) finishWall(); if (tool === "wall" && event.key === "Escape") setWallPoints([]); }} onPointerMove={(event) => setHoverPoint(pointFromEvent(event))} onPointerLeave={() => setHoverPoint(null)}>
               <canvas ref={activeCanvasRef} className="plan-canvas" /><div className="drawing-wash" />
               {activeCalibration.map((point, index) => <span key={index} className="calibration-point" style={{ left: point.x * displaySize.width, top: point.y * displaySize.height }}>{index + 1}</span>)}
               {activeCalibration.length === 2 && <Line className="calibration-line" a={activeCalibration[0]} b={activeCalibration[1]} size={displaySize} label={activePpm ? `${activeKnownDistance} m` : "Known distance"} />}
               {stage === "detail" && <>
                 {sources.map((source) => <SourceBlock key={source.id} source={source} size={displaySize} ppm={detailPpm} zoom={detailZoom} selected={selected?.id === source.id} onClick={() => { setSelected({ type: "source", id: source.id }); setTool("select"); }} />)}
-                {walls.map((wall) => <Line key={wall.id} className={`wall-object ${selected?.id === wall.id ? "selected" : ""}`} a={wall.a} b={wall.b} size={displaySize} label={`${wall.label} · ${realLength(wall.a, wall.b)?.toFixed(1) ?? "—"} m · ${wall.baseLevel + wall.height} m top`} onClick={() => { setSelected({ type: "wall", id: wall.id }); setTool("select"); }} />)}
-                {wallStart && hoverPoint && <Line className="wall-preview" a={wallStart} b={hoverPoint} size={displaySize} label="New wall" />}
+                {walls.flatMap((wall) => { const points = wall.points.length ? wall.points : [wall.a, wall.b]; return points.slice(1).map((point, index) => <Line key={`${wall.id}-${index}`} className={`wall-object ${selected?.id === wall.id ? "selected" : ""}`} a={points[index]} b={point} size={displaySize} label={index === 0 ? `${wall.label} · ${wallLength(wall)?.toFixed(1) ?? "—"} m · ${wall.baseLevel + wall.height} m top` : wall.label} onClick={() => { setSelected({ type: "wall", id: wall.id }); setTool("select"); }} />); })}
+                {selectedWall && (selectedWall.points.length ? selectedWall.points : [selectedWall.a, selectedWall.b]).map((point, index) => <span key={index} className="wall-vertex" style={{ left: point.x * displaySize.width, top: point.y * displaySize.height }}>{index + 1}</span>)}
+                {wallPoints.slice(1).map((point, index) => <Line key={index} className="wall-preview wall-preview-fixed" a={wallPoints[index]} b={point} size={displaySize} label={`Point ${index + 2}`} />)}
+                {wallPoints.map((point, index) => <span key={index} className="wall-draft-point" style={{ left: point.x * displaySize.width, top: point.y * displaySize.height }}>{index + 1}</span>)}
+                {wallPoints.length > 0 && hoverPoint && <Line className="wall-preview" a={wallPoints[wallPoints.length - 1]} b={hoverPoint} size={displaySize} label="Next point" />}
               </>}
               {stage === "site" && <>
                 {placement && <button className={`detail-placement ${selected?.type === "detail" ? "selected" : ""}`} style={{ left: placement.x * displaySize.width, top: placement.y * displaySize.height, width: Math.max(65, placement.width * sitePpm * siteZoom / 100), height: Math.max(50, placement.depth * sitePpm * siteZoom / 100), transform: `translate(-50%,-50%) rotate(${placement.rotation}deg)`, backgroundImage: detailPreview ? `url(${detailPreview})` : undefined }} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); setSelected({ type: "detail" }); setTool("select"); }}><span>DETAIL MODEL</span><small>{sources.length} sources · {walls.length} walls</small></button>}
@@ -462,8 +515,8 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
 
         <aside className="properties-panel card">
           {tool === "calibrate" && <CalibrationPanel points={activeCalibration} pixels={calibrationPixels} distance={activeKnownDistance} calibrated={activePpm > 0} onDistance={(value) => stage === "detail" ? setDetailDistance(value) : setSiteDistance(value)} onApply={applyScale} />}
-          {selectedSource && <SourceProperties source={selectedSource} onChange={(patch) => updateSource(selectedSource.id, patch)} onDelete={deleteSelected} />}
-          {selectedWall && <WallProperties wall={selectedWall} length={realLength(selectedWall.a, selectedWall.b)} onChange={(patch) => updateWall(selectedWall.id, patch)} onDelete={deleteSelected} />}
+          {selectedSource && <SourceProperties source={selectedSource} onChange={(patch) => updateSource(selectedSource.id, patch)} onDuplicate={() => duplicateSource(selectedSource)} onDelete={deleteSelected} />}
+          {selectedWall && <WallProperties wall={selectedWall} length={wallLength(selectedWall)} onChange={(patch) => updateWall(selectedWall.id, patch)} onDelete={deleteSelected} />}
           {selected?.type === "detail" && placement && <><div className="card-header"><div><p className="eyebrow">Linked detail model</p><h2>Placed footprint</h2></div><span className="property-icon detail">▣</span></div><p className="property-intro">The entire detailed drawing, including its sources and walls, is registered on the wider plan.</p><div className="property-pair"><NumberField label="Width" value={placement.width} unit="m" min={0.5} onChange={(width) => setPlacement({ ...placement, width })} /><NumberField label="Depth" value={placement.depth} unit="m" min={0.5} onChange={(depth) => setPlacement({ ...placement, depth })} /></div><NumberField label="Rotation" value={placement.rotation} unit="°" step={1} onChange={(rotation) => setPlacement({ ...placement, rotation })} /><div className="linked-model-card" style={{ backgroundImage: detailPreview ? `url(${detailPreview})` : undefined }}><span>{sources.length} 3D sources</span><span>{walls.length} barriers</span></div><button className="text-button danger" onClick={deleteSelected}>Remove detail from site plan</button></>}
           {selectedNsr && <><div className="card-header"><div><p className="eyebrow">Noise-sensitive receptor</p><h2>{selectedNsr.label}</h2></div><span className="property-icon nsr">◎</span></div><label className="property-field"><span>Reference</span><input value={selectedNsr.label} onChange={(event) => updateNsr(selectedNsr.id, { label: event.target.value })} /></label><label className="property-field"><span>Receptor type</span><select value={selectedNsr.receptorType} onChange={(event) => updateNsr(selectedNsr.id, { receptorType: event.target.value as Nsr["receptorType"] })}><option>Dwelling</option><option>School</option><option>Office</option><option>Other</option></select></label><NumberField label="Assessment height" value={selectedNsr.height} unit="m" min={0} onChange={(height) => updateNsr(selectedNsr.id, { height })} />{selectedPaths.length > 0 && <div className="path-list"><b>Mapped source paths</b>{selectedPaths.sort((a, b) => a.horizontalDistance - b.horizontalDistance).map((path) => <span key={path.sourceId}><i>{path.sourceLabel}</i><strong>{path.horizontalDistance.toFixed(1)} m</strong><small>{path.slantDistance.toFixed(1)} m 3D</small></span>)}</div>}<button className="text-button danger" onClick={deleteSelected}>Delete receptor</button></>}
           {!selectedSource && !selectedWall && !selectedNsr && selected?.type !== "detail" && tool !== "calibrate" && <div className="properties-empty"><span>↖</span><h2>Nothing selected</h2><p>{stage === "detail" ? "Select a 3D source or wall to edit its footprint, elevation and acoustic properties." : "Select the placed detail model or an NSR to edit its position and height."}</p></div>}
@@ -479,8 +532,8 @@ function CalibrationPanel({ points, pixels, distance, calibrated, onDistance, on
   return <><div className="card-header"><div><p className="eyebrow">Drawing calibration</p><h2>Two-point scale</h2></div><span className="property-icon">↔</span></div><ol className="calibration-steps"><li className={points.length >= 1 ? "done" : "active"}><span>1</span>Select the first known point</li><li className={points.length >= 2 ? "done" : points.length === 1 ? "active" : ""}><span>2</span>Select the second known point</li><li className={calibrated ? "done" : points.length === 2 ? "active" : ""}><span>3</span>Enter the real distance</li></ol><NumberField label="Known distance" value={distance} unit="m" min={0.1} onChange={onDistance} /><div className="calibration-readout"><span>Measured on drawing</span><b>{pixels ? `${pixels.toFixed(1)} px` : "Select two points"}</b></div><button className="button primary wide" disabled={points.length !== 2 || distance <= 0} onClick={onApply}>Apply drawing scale</button><p className="helper">Choose verified points as far apart as practical to reduce scaling error.</p></>;
 }
 
-function SourceProperties({ source, onChange, onDelete }: { source: NoiseSource; onChange: (patch: Partial<NoiseSource>) => void; onDelete: () => void }) {
-  return <><div className="card-header"><div><p className="eyebrow">Three-dimensional source</p><h2>{source.label}</h2></div><span className="property-icon source">▰</span></div><label className="property-field"><span>Source reference</span><input value={source.label} onChange={(event) => onChange({ label: event.target.value })} /></label><label className="property-field"><span>Mounting</span><select value={source.mounting} onChange={(event) => onChange({ mounting: event.target.value as NoiseSource["mounting"] })}><option>Ground</option><option>Roof</option><option>Platform</option><option>Other</option></select></label><div className="property-pair"><NumberField label="Block width" value={source.width} unit="m" min={0.1} onChange={(width) => onChange({ width })} /><NumberField label="Block depth" value={source.depth} unit="m" min={0.1} onChange={(depth) => onChange({ depth })} /></div><div className="property-pair"><NumberField label="Block height" value={source.height} unit="m" min={0.1} onChange={(height) => onChange({ height })} /><NumberField label="Base above level" value={source.baseLevel} unit="m" min={0} onChange={(baseLevel) => onChange({ baseLevel })} /></div><NumberField label="Plan rotation" value={source.rotation} unit="°" step={1} onChange={(rotation) => onChange({ rotation })} /><div className="elevation-readout"><span><small>Source centre</small><b>{(source.baseLevel + source.height / 2).toFixed(2)} m</b></span><span><small>Top elevation</small><b>{(source.baseLevel + source.height).toFixed(2)} m</b></span></div><p className="helper">The 3D propagation path uses the acoustic centre at half the block height above its base level.</p><button className="text-button danger" onClick={onDelete}>Delete noise source</button></>;
+function SourceProperties({ source, onChange, onDuplicate, onDelete }: { source: NoiseSource; onChange: (patch: Partial<NoiseSource>) => void; onDuplicate: () => void; onDelete: () => void }) {
+  return <><div className="card-header"><div><p className="eyebrow">Three-dimensional source</p><h2>{source.label}</h2></div><span className="property-icon source">▰</span></div><label className="property-field"><span>Source reference</span><input value={source.label} onChange={(event) => onChange({ label: event.target.value })} /></label><label className="property-field"><span>Mounting</span><select value={source.mounting} onChange={(event) => onChange({ mounting: event.target.value as NoiseSource["mounting"] })}><option>Ground</option><option>Roof</option><option>Platform</option><option>Other</option></select></label><div className="property-pair"><NumberField label="Block width" value={source.width} unit="m" min={0.1} onChange={(width) => onChange({ width })} /><NumberField label="Block depth" value={source.depth} unit="m" min={0.1} onChange={(depth) => onChange({ depth })} /></div><div className="property-pair"><NumberField label="Block height" value={source.height} unit="m" min={0.1} onChange={(height) => onChange({ height })} /><NumberField label="Base above level" value={source.baseLevel} unit="m" min={0} onChange={(baseLevel) => onChange({ baseLevel })} /></div><NumberField label="Plan rotation" value={source.rotation} unit="°" step={1} onChange={(rotation) => onChange({ rotation })} /><div className="elevation-readout"><span><small>Source centre</small><b>{(source.baseLevel + source.height / 2).toFixed(2)} m</b></span><span><small>Top elevation</small><b>{(source.baseLevel + source.height).toFixed(2)} m</b></span></div><p className="helper">The 3D propagation path uses the acoustic centre at half the block height above its base level.</p><div className="source-property-actions"><button className="button ghost" onClick={onDuplicate}>Duplicate identical source</button><button className="text-button danger" onClick={onDelete}>Delete noise source</button></div></>;
 }
 
 function WallProperties({ wall, length, onChange, onDelete }: { wall: AcousticWall; length: number | null; onChange: (patch: Partial<AcousticWall>) => void; onDelete: () => void }) {
