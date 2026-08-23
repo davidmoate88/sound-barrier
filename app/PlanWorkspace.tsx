@@ -20,7 +20,12 @@ export type NoiseSource = {
   baseLevel: number;
   rotation: number;
   mounting: "Ground" | "Roof" | "Platform" | "Other";
+  centreHeightOverride: number | null;
 };
+
+export function sourceCentreHeight(source: NoiseSource): number {
+  return source.centreHeightOverride ?? source.baseLevel + source.height / 2;
+}
 
 export type Nsr = {
   id: string;
@@ -67,6 +72,9 @@ type DrawingSummary = {
   pageCount: number;
   calibrated: boolean;
   pixelsPerMetre: number;
+  previewDataUrl: string;
+  baseImageDataUrl: string;
+  sourceFingerprint: string;
 };
 
 export type PlanSummary = DrawingSummary & {
@@ -98,7 +106,7 @@ const materials = {
   "Custom construction": { surface: "Mixed" as const, absorptionIndex: 4, insulationIndex: 25 },
 };
 
-const noDrawing: DrawingSummary = { fileName: "No drawing imported", fileType: "None", page: 1, pageCount: 1, calibrated: false, pixelsPerMetre: 0 };
+const noDrawing: DrawingSummary = { fileName: "No drawing imported", fileType: "None", page: 1, pageCount: 1, calibrated: false, pixelsPerMetre: 0, previewDataUrl: "", baseImageDataUrl: "", sourceFingerprint: "" };
 
 export const emptyPlanSummary: PlanSummary = {
   ...noDrawing,
@@ -111,7 +119,12 @@ export const emptyPlanSummary: PlanSummary = {
   paths: [],
 };
 
-function drawingSummary(source: PlanSource | null, page: number, pageCount: number, pixelsPerMetre: number): DrawingSummary {
+async function hashFile(file: File): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function drawingSummary(source: PlanSource | null, page: number, pageCount: number, pixelsPerMetre: number, previewDataUrl: string, baseImageDataUrl: string, sourceFingerprint: string): DrawingSummary {
   return source ? {
     fileName: source.name,
     fileType: source.kind === "pdf" ? "PDF" : "Image",
@@ -119,14 +132,18 @@ function drawingSummary(source: PlanSource | null, page: number, pageCount: numb
     pageCount,
     calibrated: pixelsPerMetre > 0,
     pixelsPerMetre,
+    previewDataUrl,
+    baseImageDataUrl,
+    sourceFingerprint,
   } : noDrawing;
 }
 
-export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: PlanSummary) => void; onContinue: () => void }) {
+export function PlanWorkspace({ onChange, onContinue, restoreRequest }: { onChange: (summary: PlanSummary) => void; onContinue: () => void; restoreRequest?: { token: number; summary: PlanSummary } | null }) {
   const detailCanvasRef = useRef<HTMLCanvasElement>(null);
   const siteCanvasRef = useRef<HTMLCanvasElement>(null);
   const planSurfaceRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<GeometryDrag | null>(null);
+  const appliedRestoreTokenRef = useRef(0);
   const detailInputRef = useRef<HTMLInputElement>(null);
   const siteInputRef = useRef<HTMLInputElement>(null);
   const [stage, setStage] = useState<Stage>("detail");
@@ -157,6 +174,11 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
   const [error, setError] = useState("");
   const [rendering, setRendering] = useState(false);
   const [detailPreview, setDetailPreview] = useState("");
+  const [sitePreview, setSitePreview] = useState("");
+  const [detailBaseImage, setDetailBaseImage] = useState("");
+  const [siteBaseImage, setSiteBaseImage] = useState("");
+  const [detailFingerprint, setDetailFingerprint] = useState("");
+  const [siteFingerprint, setSiteFingerprint] = useState("");
   const [focusView, setFocusView] = useState(false);
   const [movingGeometry, setMovingGeometry] = useState(false);
 
@@ -205,28 +227,61 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
       const dx = (source.siteX - nsr.x) * siteSize.width / sitePpm;
       const dy = (source.siteY - nsr.y) * siteSize.height / sitePpm;
       const horizontalDistance = Math.hypot(dx, dy);
-      const sourceHeight = source.baseLevel + source.height / 2;
+      const sourceHeight = sourceCentreHeight(source);
       const slantDistance = Math.hypot(horizontalDistance, sourceHeight - nsr.height);
       return { sourceId: source.id, sourceLabel: source.label, nsrId: nsr.id, nsrLabel: nsr.label, horizontalDistance, slantDistance };
     }));
   }, [mappedSources, nsrs, sitePpm, siteSize]);
 
   useEffect(() => {
-    const detailDrawing = drawingSummary(detailSource, detailPage, detailPageCount, detailPpm);
-    const siteDrawing = drawingSummary(siteSource, sitePage, sitePageCount, sitePpm);
-    onChange({ ...siteDrawing, detailDrawing, siteDrawing, sources, nsrs, walls, detailPlacement: placement, paths });
-  }, [detailSource, detailPage, detailPageCount, detailPpm, siteSource, sitePage, sitePageCount, sitePpm, sources, nsrs, walls, placement, paths, onChange]);
+    if (!restoreRequest || restoreRequest.token === appliedRestoreTokenRef.current) return;
+    appliedRestoreTokenRef.current = restoreRequest.token;
+    const summary = restoreRequest.summary;
+    setError("");
+    const detailBase = summary.detailDrawing.baseImageDataUrl || summary.detailDrawing.previewDataUrl;
+    setDetailSource(detailBase ? { kind: "image", url: detailBase, name: summary.detailDrawing.fileName } : null);
+    setDetailPage(1);
+    setDetailPageCount(1);
+    setDetailCalibration([]);
+    setDetailPpm(summary.detailDrawing.pixelsPerMetre);
+    setDetailPreview(summary.detailDrawing.previewDataUrl);
+    setDetailBaseImage(detailBase);
+    setDetailFingerprint(summary.detailDrawing.sourceFingerprint);
+    const siteBase = summary.siteDrawing.baseImageDataUrl || summary.siteDrawing.previewDataUrl;
+    setSiteSource(siteBase ? { kind: "image", url: siteBase, name: summary.siteDrawing.fileName } : null);
+    setSitePage(1);
+    setSitePageCount(1);
+    setSiteCalibration([]);
+    setSitePpm(summary.siteDrawing.pixelsPerMetre);
+    setSitePreview(summary.siteDrawing.previewDataUrl);
+    setSiteBaseImage(siteBase);
+    setSiteFingerprint(summary.siteDrawing.sourceFingerprint);
+    setSources(summary.sources);
+    setWalls(summary.walls);
+    setNsrs(summary.nsrs);
+    setPlacement(summary.detailPlacement);
+    setWallPoints([]);
+    setSelected(null);
+    setStage("detail");
+    setTool("select");
+  }, [restoreRequest]);
+
+  useEffect(() => {
+    const detailDrawing = drawingSummary(detailSource, detailPage, detailPageCount, detailPpm, detailPreview, detailBaseImage, detailFingerprint);
+    const siteDrawing = drawingSummary(siteSource, sitePage, sitePageCount, sitePpm, sitePreview, siteBaseImage, siteFingerprint);
+    onChange({ ...siteDrawing, previewDataUrl: "", baseImageDataUrl: "", detailDrawing, siteDrawing, sources, nsrs, walls, detailPlacement: placement, paths });
+  }, [detailSource, detailPage, detailPageCount, detailPpm, detailPreview, detailBaseImage, detailFingerprint, siteSource, sitePage, sitePageCount, sitePpm, sitePreview, siteBaseImage, siteFingerprint, sources, nsrs, walls, placement, paths, onChange]);
 
   useEffect(() => {
     let cancelled = false;
-    async function renderDrawing(source: PlanSource | null, canvas: HTMLCanvasElement | null, page: number, setSize: (size: { width: number; height: number }) => void, makePreview = false) {
+    async function renderDrawing(source: PlanSource | null, canvas: HTMLCanvasElement | null, page: number, setSize: (size: { width: number; height: number }) => void, setPreview?: (dataUrl: string) => void) {
       if (!source || !canvas) return;
       setRendering(true);
       try {
         if (source.kind === "pdf") {
           const pdfPage = await source.document.getPage(page);
           const base = pdfPage.getViewport({ scale: 1 });
-          const viewport = pdfPage.getViewport({ scale: Math.min(2, 1500 / base.width) });
+          const viewport = pdfPage.getViewport({ scale: Math.min(2, 1500 / Math.max(base.width, base.height)) });
           canvas.width = Math.round(viewport.width);
           canvas.height = Math.round(viewport.height);
           const context = canvas.getContext("2d", { alpha: false });
@@ -239,7 +294,7 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
             image.onerror = () => reject(new Error("This image could not be rendered. Try PNG, JPEG or WebP."));
             image.src = source.url;
           });
-          const scale = Math.min(1, 1800 / image.naturalWidth);
+          const scale = Math.min(1, 1800 / Math.max(image.naturalWidth, image.naturalHeight));
           canvas.width = Math.round(image.naturalWidth * scale);
           canvas.height = Math.round(image.naturalHeight * scale);
           const context = canvas.getContext("2d", { alpha: false });
@@ -250,7 +305,7 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
         }
         if (!cancelled) {
           setSize({ width: canvas.width, height: canvas.height });
-          if (makePreview) setDetailPreview(canvas.toDataURL("image/jpeg", 0.78));
+          if (setPreview) setPreview(canvas.toDataURL("image/jpeg", 0.78));
           setRendering(false);
         }
       } catch (reason) {
@@ -260,8 +315,8 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
         }
       }
     }
-    if (stage === "detail") void renderDrawing(detailSource, detailCanvasRef.current, detailPage, setDetailSize, true);
-    else void renderDrawing(siteSource, siteCanvasRef.current, sitePage, setSiteSize);
+    if (stage === "detail") void renderDrawing(detailSource, detailCanvasRef.current, detailPage, setDetailSize, setDetailBaseImage);
+    else void renderDrawing(siteSource, siteCanvasRef.current, sitePage, setSiteSize, setSiteBaseImage);
     return () => { cancelled = true; };
   }, [stage, detailSource, detailPage, siteSource, sitePage]);
 
@@ -299,6 +354,40 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
     return () => window.clearTimeout(timer);
   }, [sources, walls, detailPpm, detailSource, detailPage]);
 
+  useEffect(() => {
+    const canvas = siteCanvasRef.current;
+    if (!canvas || !siteSource || canvas.width !== siteSize.width || canvas.height !== siteSize.height) return;
+    const timer = window.setTimeout(() => {
+      const preview = document.createElement("canvas");
+      preview.width = canvas.width;
+      preview.height = canvas.height;
+      const context = preview.getContext("2d");
+      if (!context) return;
+      context.drawImage(canvas, 0, 0);
+      if (placement && sitePpm) {
+        context.save();
+        context.translate(placement.x * canvas.width, placement.y * canvas.height);
+        context.rotate(placement.rotation * Math.PI / 180);
+        context.strokeStyle = "#197fca";
+        context.lineWidth = Math.max(4, canvas.width / 260);
+        context.strokeRect(-placement.width * sitePpm / 2, -placement.depth * sitePpm / 2, placement.width * sitePpm, placement.depth * sitePpm);
+        context.restore();
+      }
+      nsrs.forEach((nsr) => {
+        const r = Math.max(7, canvas.width / 160);
+        context.fillStyle = "#e0725f";
+        context.beginPath();
+        context.arc(nsr.x * canvas.width, nsr.y * canvas.height, r, 0, Math.PI * 2);
+        context.fill();
+        context.strokeStyle = "#fff";
+        context.lineWidth = 2;
+        context.stroke();
+      });
+      setSitePreview(preview.toDataURL("image/jpeg", 0.78));
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [nsrs, placement, sitePpm, siteSource, sitePage, siteSize]);
+
   async function loadFile(stageToLoad: Stage, file: File) {
     setError("");
     const current = stageToLoad === "detail" ? detailSource : siteSource;
@@ -307,6 +396,8 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
     const setSource = stageToLoad === "detail" ? setDetailSource : setSiteSource;
     const setPage = stageToLoad === "detail" ? setDetailPage : setSitePage;
     const setPageCount = stageToLoad === "detail" ? setDetailPageCount : setSitePageCount;
+    const setFingerprint = stageToLoad === "detail" ? setDetailFingerprint : setSiteFingerprint;
+    setFingerprint(await hashFile(file));
     if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) {
       try {
         setRendering(true);
@@ -432,7 +523,7 @@ export function PlanWorkspace({ onChange, onContinue }: { onChange: (summary: Pl
       return;
     }
     if (stage === "detail" && tool === "source") {
-      const source: NoiseSource = { id: crypto.randomUUID(), label: `S-${String(sources.length + 1).padStart(2, "0")}`, x: point.x, y: point.y, width: 2.5, depth: 1.2, height: 2.2, baseLevel: 0, rotation: 0, mounting: "Ground" };
+      const source: NoiseSource = { id: crypto.randomUUID(), label: `S-${String(sources.length + 1).padStart(2, "0")}`, x: point.x, y: point.y, width: 2.5, depth: 1.2, height: 2.2, baseLevel: 0, rotation: 0, mounting: "Ground", centreHeightOverride: null };
       setSources((value) => [...value, source]); setSelected({ type: "source", id: source.id }); setTool("select"); return;
     }
     if (stage === "detail" && tool === "wall") {
@@ -617,7 +708,7 @@ function CalibrationPanel({ points, pixels, distance, calibrated, onDistance, on
 }
 
 function SourceProperties({ source, onChange, onDuplicate, onDelete }: { source: NoiseSource; onChange: (patch: Partial<NoiseSource>) => void; onDuplicate: () => void; onDelete: () => void }) {
-  return <><div className="card-header"><div><p className="eyebrow">Three-dimensional source</p><h2>{source.label}</h2></div><span className="property-icon source">▰</span></div><label className="property-field"><span>Source reference</span><input value={source.label} onChange={(event) => onChange({ label: event.target.value })} /></label><label className="property-field"><span>Mounting</span><select value={source.mounting} onChange={(event) => onChange({ mounting: event.target.value as NoiseSource["mounting"] })}><option>Ground</option><option>Roof</option><option>Platform</option><option>Other</option></select></label><div className="property-pair"><NumberField label="Block width" value={source.width} unit="m" min={0.1} onChange={(width) => onChange({ width })} /><NumberField label="Block depth" value={source.depth} unit="m" min={0.1} onChange={(depth) => onChange({ depth })} /></div><div className="property-pair"><NumberField label="Block height" value={source.height} unit="m" min={0.1} onChange={(height) => onChange({ height })} /><NumberField label="Base above level" value={source.baseLevel} unit="m" min={0} onChange={(baseLevel) => onChange({ baseLevel })} /></div><NumberField label="Plan rotation" value={source.rotation} unit="°" step={1} onChange={(rotation) => onChange({ rotation })} /><div className="elevation-readout"><span><small>Source centre</small><b>{(source.baseLevel + source.height / 2).toFixed(2)} m</b></span><span><small>Top elevation</small><b>{(source.baseLevel + source.height).toFixed(2)} m</b></span></div><p className="helper">The 3D propagation path uses the acoustic centre at half the block height above its base level.</p><div className="source-property-actions"><button className="button ghost" onClick={onDuplicate}>Duplicate identical source</button><button className="text-button danger" onClick={onDelete}>Delete noise source</button></div></>;
+  return <><div className="card-header"><div><p className="eyebrow">Three-dimensional source</p><h2>{source.label}</h2></div><span className="property-icon source">▰</span></div><label className="property-field"><span>Source reference</span><input value={source.label} onChange={(event) => onChange({ label: event.target.value })} /></label><label className="property-field"><span>Mounting</span><select value={source.mounting} onChange={(event) => onChange({ mounting: event.target.value as NoiseSource["mounting"] })}><option>Ground</option><option>Roof</option><option>Platform</option><option>Other</option></select></label><div className="property-pair"><NumberField label="Block width" value={source.width} unit="m" min={0.1} onChange={(width) => onChange({ width })} /><NumberField label="Block depth" value={source.depth} unit="m" min={0.1} onChange={(depth) => onChange({ depth })} /></div><div className="property-pair"><NumberField label="Block height" value={source.height} unit="m" min={0.1} onChange={(height) => onChange({ height })} /><NumberField label="Base above level" value={source.baseLevel} unit="m" min={0} onChange={(baseLevel) => onChange({ baseLevel })} /></div><NumberField label="Plan rotation" value={source.rotation} unit="°" step={1} onChange={(rotation) => onChange({ rotation })} /><label className="property-field"><span>Acoustic centre height</span><div className="segment-control" role="group" aria-label="Acoustic centre height mode"><button type="button" className={source.centreHeightOverride === null ? "active" : ""} onClick={() => onChange({ centreHeightOverride: null })}>Auto · half block height</button><button type="button" className={source.centreHeightOverride !== null ? "active" : ""} onClick={() => onChange({ centreHeightOverride: source.centreHeightOverride ?? sourceCentreHeight(source) })}>Override</button></div></label>{source.centreHeightOverride !== null && <NumberField label="Override centre height" value={source.centreHeightOverride} unit="m" min={0} onChange={(centreHeightOverride) => onChange({ centreHeightOverride })} />}<div className="elevation-readout"><span><small>Source centre</small><b>{sourceCentreHeight(source).toFixed(2)} m</b></span><span><small>Top elevation</small><b>{(source.baseLevel + source.height).toFixed(2)} m</b></span></div><p className="helper">{source.centreHeightOverride === null ? "The 3D propagation path uses the acoustic centre at half the block height above its base level." : "The 3D propagation path uses the overridden acoustic centre height, ignoring block height and base level."}</p><div className="source-property-actions"><button className="button ghost" onClick={onDuplicate}>Duplicate identical source</button><button className="text-button danger" onClick={onDelete}>Delete noise source</button></div></>;
 }
 
 function WallProperties({ wall, length, onChange, onDelete }: { wall: AcousticWall; length: number | null; onChange: (patch: Partial<AcousticWall>) => void; onDelete: () => void }) {
