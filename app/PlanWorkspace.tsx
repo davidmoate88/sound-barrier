@@ -73,12 +73,12 @@ const SPEED_OF_SOUND = 343;
 
 // Kurze-Anderson single-edge diffraction approximation (engineering form of ISO 9613-2's
 // barrier term): Dz = 10 log10(3 + 20N), N the Fresnel number from the path difference z.
-// Capped at 24 dB, the conventional ceiling for a single thin screen without ground/multiple
-// reflection interactions - a screening-tool simplification, not the full apportioned ISO formula.
+// Capped at 20 dB per ISO 9613-2's ceiling for this single-diffraction, no-ground-reflection
+// method (C2 = 20) - a screening-tool simplification, not the full apportioned ISO formula.
 function diffractionAttenuation(pathDifference: number, frequency: number): number {
   if (pathDifference <= 0) return 0;
   const fresnelNumber = (2 * pathDifference * frequency) / SPEED_OF_SOUND;
-  return Math.min(24, Math.max(0, 10 * Math.log10(3 + 20 * fresnelNumber)));
+  return Math.min(20, Math.max(0, 10 * Math.log10(3 + 20 * fresnelNumber)));
 }
 
 function segmentIntersection(a: Point, b: Point, c: Point, d: Point): Point | null {

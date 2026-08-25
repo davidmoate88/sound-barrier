@@ -48,6 +48,8 @@ export type StudySnapshot = {
   period: "day" | "night";
   backgroundDay: number;
   backgroundNight: number;
+  referenceIntervalDay: number;
+  referenceIntervalNight: number;
   tonality: number;
   impulsivity: number;
   intermittency: number;
@@ -73,6 +75,8 @@ export function emptyStudySnapshot(): StudySnapshot {
     period: "night",
     backgroundDay: 45,
     backgroundNight: 34,
+    referenceIntervalDay: 60,
+    referenceIntervalNight: 15,
     tonality: 2,
     impulsivity: 0,
     intermittency: 3,

@@ -6,7 +6,11 @@ import { defaultSourceGroups, defaultSourceModel, emptyStudySnapshot, type Sourc
 import { chatGPTSignInPath } from "./chatgpt-auth-links";
 
 const aWeighting = [-26.2, -16.1, -8.6, -3.2, 0, 1.2, 1, -1.1];
-const atmosphericRate = [0.0001, 0.0003, 0.0006, 0.0012, 0.0025, 0.006, 0.018, 0.06];
+// ISO 9613-1 pure-tone atmospheric absorption coefficients, reference conditions 10°C / 70%
+// relative humidity, converted from the standard's dB/km octave-band values (0.1, 0.4, 1.0,
+// 1.9, 3.7, 9.7, 32.8, 117.0 for 63 Hz-8 kHz) to dB/m for direct multiplication by path
+// distance in metres in predictReceiverBands below.
+const atmosphericRate = [0.0001, 0.0004, 0.001, 0.0019, 0.0037, 0.0097, 0.0328, 0.117];
 
 type View = "plan" | "model" | "assessment" | "report";
 
@@ -41,6 +45,10 @@ export default function Home() {
   const [backgroundDay, setBackgroundDay] = useState(45);
   const [backgroundNight, setBackgroundNight] = useState(34);
   const background = period === "day" ? backgroundDay : backgroundNight;
+  const [referenceIntervalDay, setReferenceIntervalDay] = useState(60);
+  const [referenceIntervalNight, setReferenceIntervalNight] = useState(15);
+  const referenceInterval = period === "day" ? referenceIntervalDay : referenceIntervalNight;
+  const periodMinutes = period === "day" ? 960 : 480; // fixes night period length bug (was 900)
   const [tonality, setTonality] = useState(2);
   const [impulsivity, setImpulsivity] = useState(0);
   const [intermittency, setIntermittency] = useState(3);
@@ -69,7 +77,7 @@ export default function Home() {
   function buildSnapshot(): StudySnapshot {
     return {
       project, preparedBy, planSummary, assessmentNsrId, assessmentSourceId, modelSourceId, modelNsrId,
-      sourceModels, sourceGroups, sourceGroupAssignments, runtime, period, backgroundDay, backgroundNight,
+      sourceModels, sourceGroups, sourceGroupAssignments, runtime, period, backgroundDay, backgroundNight, referenceIntervalDay, referenceIntervalNight,
       tonality, impulsivity, intermittency, otherCharacter, sourceUncertainty, modelUncertainty, backgroundUncertainty,
     };
   }
@@ -113,6 +121,9 @@ export default function Home() {
         },
       };
     }
+    if (typeof next.referenceIntervalDay !== "number") next = { ...next, referenceIntervalDay: 60 };
+    if (typeof next.referenceIntervalNight !== "number") next = { ...next, referenceIntervalNight: 15 };
+    if (next.period === "night" && next.runtime > 480) next = { ...next, runtime: 480 };
     return next;
   }
 
@@ -132,6 +143,8 @@ export default function Home() {
     setPeriod(normalized.period);
     setBackgroundDay(normalized.backgroundDay);
     setBackgroundNight(normalized.backgroundNight);
+    setReferenceIntervalDay(normalized.referenceIntervalDay);
+    setReferenceIntervalNight(normalized.referenceIntervalNight);
     setTonality(normalized.tonality);
     setImpulsivity(normalized.impulsivity);
     setIntermittency(normalized.intermittency);
@@ -170,7 +183,7 @@ export default function Home() {
   // successful save/open, so an edit made while a save is in flight is never silently marked
   // "saved" once that save resolves, and the badge can never get stuck once isSaving clears.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const currentComparable = useMemo(() => JSON.stringify(comparableSnapshot(buildSnapshot())), [project, preparedBy, planSummary, assessmentNsrId, assessmentSourceId, modelSourceId, modelNsrId, sourceModels, sourceGroups, sourceGroupAssignments, runtime, period, backgroundDay, backgroundNight, tonality, impulsivity, intermittency, otherCharacter, sourceUncertainty, modelUncertainty, backgroundUncertainty]);
+  const currentComparable = useMemo(() => JSON.stringify(comparableSnapshot(buildSnapshot())), [project, preparedBy, planSummary, assessmentNsrId, assessmentSourceId, modelSourceId, modelNsrId, sourceModels, sourceGroups, sourceGroupAssignments, runtime, period, backgroundDay, backgroundNight, referenceIntervalDay, referenceIntervalNight, tonality, impulsivity, intermittency, otherCharacter, sourceUncertainty, modelUncertainty, backgroundUncertainty]);
   const isClean = lastCleanSnapshotRef.current !== null && currentComparable === lastCleanSnapshotRef.current;
   const saveState: "idle" | "saving" | "saved" | "error" | "signed-out" = isSaving ? "saving" : isClean ? "saved" : authRequired ? "signed-out" : saveError ? "error" : "idle";
 
@@ -392,14 +405,13 @@ export default function Home() {
   }
 
   function rateReceiverBands(receiverBands: number[] | null) {
-    const referenceMinutes = period === "day" ? 960 : 900;
-    const timeCorrection = 10 * Math.log10(Math.min(runtime, referenceMinutes) / referenceMinutes);
+    const timeCorrection = 10 * Math.log10(Math.min(runtime, referenceInterval) / referenceInterval);
     const characterCorrection = tonality + impulsivity + intermittency + otherCharacter;
     if (!receiverBands) {
       return {
         steadySpecific: NaN, timeCorrection, specific: NaN, characterCorrection, rating: NaN, excess: NaN,
         impact: { label: "Not mapped — map source-to-receptor geometry first", tone: "unknown", code: "—" },
-        referenceMinutes,
+        referenceInterval,
       };
     }
     const steadySpecific = toDb(receiverBands.map((level, index) => level + aWeighting[index]));
@@ -413,7 +425,7 @@ export default function Home() {
         : excess >= 0
           ? { label: "Low adverse impact indication", tone: "watch", code: "Moderate" }
           : { label: "Low impact indication", tone: "positive", code: "Low" };
-    return { steadySpecific, timeCorrection, specific, characterCorrection, rating, excess, impact, referenceMinutes };
+    return { steadySpecific, timeCorrection, specific, characterCorrection, rating, excess, impact, referenceInterval };
   }
 
   const result = (() => {
@@ -448,8 +460,8 @@ export default function Home() {
       sourceGroups,
       sources: planSummary.sources.map((source) => ({ geometry: source, groupId: sourceGroupAssignments[source.id] ?? null, acoustics: sourceModelFor(source.id) })),
       sitePlan: planSummary,
-      propagation: { selectedPaths: assessmentPaths, facadeReflection: assessmentNsr?.facadeReflection ?? true },
-      assessment: { receptor: assessmentNsr?.label ?? null, sourceScope: assessmentSource?.label ?? "All mapped sources", period, runtimeMinutes: runtime, backgroundLA90Db: background, characterCorrectionDb: result.characterCorrection },
+      propagation: { selectedPaths: assessmentPaths, facadeReflection: assessmentNsr?.facadeReflection ?? true, atmosphericAbsorptionDbPerM: atmosphericRate, atmosphericAbsorptionBasis: "ISO 9613-1, 10°C/70% RH reference conditions" },
+      assessment: { receptor: assessmentNsr?.label ?? null, sourceScope: assessmentSource?.label ?? "All mapped sources", period, runtimeMinutes: runtime, referenceIntervalMinutes: referenceInterval, backgroundLA90Db: background, characterCorrectionDb: result.characterCorrection },
       results: { specificLAeqDb: +fixed(result.specific), ratingLArTrDb: +fixed(result.rating), excessOverBackgroundDb: +fixed(result.excess), expandedScreeningUncertaintyDb: +fixed(result.uncertainty) },
       notice: "Screening calculation record. Requires review and sign-off by a competent acoustic practitioner before regulatory use.",
     };
@@ -613,9 +625,10 @@ export default function Home() {
                 <section className="card assessment-inputs">
                   <div className="card-header"><div><p className="eyebrow">Temporal correction</p><h2>Assessment period</h2></div></div>
                   <div className="segment-control" role="group" aria-label="Assessment period"><button className={period === "day" ? "active" : ""} onClick={() => setPeriod("day")}>Day · 07:00–23:00</button><button className={period === "night" ? "active" : ""} onClick={() => setPeriod("night")}>Night · 23:00–07:00</button></div>
-                  <label className="range-field"><span><b>Equipment on-time</b><output>{runtime} min</output></span><input type="range" min="5" max={period === "day" ? 960 : 900} step="5" value={runtime} onChange={(event) => setRuntime(Number(event.target.value))} /></label>
+                  <label className="range-field"><span><b>Equipment on-time</b><output>{runtime} min</output></span><input type="range" min="5" max={periodMinutes} step="5" value={runtime} onChange={(event) => setRuntime(Number(event.target.value))} /></label>
+                  <label className="range-field"><span><b>Reference time interval, T<sub>r</sub></b><output>{referenceInterval} min</output></span><input type="range" min="5" max={periodMinutes} step="5" value={referenceInterval} onChange={(event) => (period === "day" ? setReferenceIntervalDay(Number(event.target.value)) : setReferenceIntervalNight(Number(event.target.value)))} /><small className="helper">Day: {referenceIntervalDay} min · Night: {referenceIntervalNight} min</small></label>
                   <label className="range-field"><span><b>Representative background, L<sub>A90,T</sub></b><output>{background} dB</output></span><input type="range" min="20" max="60" value={background} onChange={(event) => (period === "day" ? setBackgroundDay(Number(event.target.value)) : setBackgroundNight(Number(event.target.value)))} /><small className="helper">Day: {fixed(backgroundDay, 0)} dB · Night: {fixed(backgroundNight, 0)} dB</small></label>
-                  <div className="calculation-strip"><span>Steady at {assessmentNsr?.label ?? "receptor"} <b>{fixed(result.steadySpecific)} dB</b></span><span>On-time correction <b>{fixed(result.timeCorrection)} dB</b></span><span>Specific level <b>{fixed(result.specific)} dB</b></span></div>
+                  <div className="calculation-strip"><span>Steady at {assessmentNsr?.label ?? "receptor"} <b>{fixed(result.steadySpecific)} dB</b></span><span>Reference interval <b>{referenceInterval} min</b></span><span>On-time correction <b>{fixed(result.timeCorrection)} dB</b></span><span>Specific level <b>{fixed(result.specific)} dB</b></span></div>
                 </section>
 
                 <section className="card corrections-card">
@@ -685,9 +698,9 @@ export default function Home() {
                   <a href="https://knowledge.bsigroup.com/products/road-traffic-noise-reducing-devices-test-method-for-determining-the-acoustic-performance-intrinsic-characteristics-sound-absorption-under-diffuse-sound-field-conditions" target="_blank" rel="noreferrer"><span>BS EN 1793-1:2025</span><b>Barrier absorption test data</b><em>Current</em></a>
                 </div></div></section>
                 <section className="report-section"><span className="section-no">03</span><div><h3>Linked drawings and 3D geometry</h3><div className="report-data-grid"><ReportDatum label="Detail drawing" value={planSummary.detailDrawing.fileName} /><ReportDatum label="Detail scale" value={planSummary.detailDrawing.calibrated ? "Two-point calibrated" : "Not calibrated"} /><ReportDatum label="3D noise sources" value={`${planSummary.sources.length}`} /><ReportDatum label="Receptor drawing" value={planSummary.siteDrawing.fileName} /><ReportDatum label="Receptor scale" value={planSummary.siteDrawing.calibrated ? "Two-point calibrated" : "Not calibrated"} /><ReportDatum label="Mapped paths" value={`${planSummary.paths.length}`} /></div>{(planSummary.detailDrawing.previewDataUrl || planSummary.siteDrawing.previewDataUrl) && <div className="report-drawing-gallery">{planSummary.detailDrawing.previewDataUrl && <figure className="report-drawing-preview"><img src={planSummary.detailDrawing.previewDataUrl} alt={`${planSummary.detailDrawing.fileName} detail drawing`} /><figcaption>Detail drawing · {planSummary.detailDrawing.fileName}</figcaption></figure>}{planSummary.siteDrawing.previewDataUrl && <figure className="report-drawing-preview"><img src={planSummary.siteDrawing.previewDataUrl} alt={`${planSummary.siteDrawing.fileName} receptor drawing`} /><figcaption>Receptor drawing · {planSummary.siteDrawing.fileName}</figcaption></figure>}</div>}{planSummary.sources.length > 0 && <><h4>Three-dimensional noise sources</h4><table><thead><tr><th>Reference</th><th>Footprint W × D</th><th>Base level</th><th>Block height</th><th>Acoustic centre</th></tr></thead><tbody>{planSummary.sources.map((source) => <tr key={source.id}><td>{source.label}</td><td>{fixed(source.width)} × {fixed(source.depth)} m</td><td>{fixed(source.baseLevel)} m</td><td>{fixed(source.height)} m</td><td>{fixed(sourceCentreHeight(source))}{source.centreHeightOverride !== null ? " m (override)" : " m"}</td></tr>)}</tbody></table></>}{planSummary.nsrs.length > 0 && <><h4>Noise-sensitive receptors</h4><table><thead><tr><th>Reference</th><th>Type</th><th>Assessment height</th><th>Façade</th></tr></thead><tbody>{planSummary.nsrs.map((nsr) => <tr key={nsr.id}><td>{nsr.label}</td><td>{nsr.receptorType}</td><td>{fixed(nsr.height)} m</td><td>{nsr.facadeReflection ? "+3 dB" : "Free-field"}</td></tr>)}</tbody></table></>}{planSummary.walls.length > 0 && <><h4>Acoustic walls</h4><table><thead><tr><th>Reference</th><th>Construction</th><th>Base</th><th>Height</th><th>Top level</th><th>Face</th><th>DLα / DLR</th></tr></thead><tbody>{planSummary.walls.map((wall) => <tr key={wall.id}><td>{wall.label}</td><td>{wall.construction}</td><td>{fixed(wall.baseLevel)} m</td><td>{fixed(wall.height)} m</td><td>{fixed(wall.baseLevel + wall.height)} m</td><td>{wall.surface}</td><td>{wall.absorptionIndex} / {wall.insulationIndex} dB</td></tr>)}</tbody></table></>}{planSummary.paths.length > 0 && <><h4>Mapped source-to-receptor paths</h4><table><thead><tr><th>Source</th><th>NSR</th><th>Horizontal distance</th><th>3D slant distance</th><th>Barrier screening</th><th>Screened by</th></tr></thead><tbody>{planSummary.paths.map((path) => <tr key={`${path.sourceId}-${path.nsrId}`}><td>{path.sourceLabel}</td><td>{path.nsrLabel}</td><td>{fixed(path.horizontalDistance)} m</td><td>{fixed(path.slantDistance)} m</td><td>{fixed(barrierEffectDb(path, sourceModelFor(path.sourceId)))} dB</td><td>{path.screeningWallLabel ?? "—"}</td></tr>)}</tbody></table></>}</div></section>
-                <section className="report-section"><span className="section-no">04</span><div><h3>Source and propagation data</h3><div className="report-data-grid"><ReportDatum label="Modelled sources" value={`${planSummary.sources.length}`} /><ReportDatum label="Equipment groups" value={`${Object.keys(sourceGroups).length}`} /><ReportDatum label="Included paths" value={`${assessmentPaths.length}`} /><ReportDatum label="Assessed NSR" value={assessmentNsr?.label ?? "Not mapped"} /><ReportDatum label="Nearest path" value={mappedDistance ? `${mappedDistance.toFixed(1)} m` : "Not mapped"} /></div><h4>Per-source acoustic assumptions</h4><table><thead><tr><th>Source</th><th>Group / description</th><th>LwA</th><th>Directivity</th><th>Agr (manual)</th><th>Manual barrier allowance</th></tr></thead><tbody>{planSummary.sources.map((source) => { const model = sourceModelFor(source.id); const group = sourceGroups[sourceGroupAssignments[source.id]]; return <tr key={source.id}><td>{source.label}</td><td>{group?.name ?? model.description}</td><td>{fixed(toDb(model.bands.map((level, index) => level + aWeighting[index])))} dB</td><td>Q{model.directivity}</td><td>{fixed(model.groundAttenuation)} dB</td><td>{fixed(model.barrierAttenuation)} dB</td></tr>; })}</tbody></table><p className="helper">Per-path barrier screening from mapped walls is geometry-dependent and shown in the mapped source-to-receptor paths table above, not here.</p><h4>Combined predicted spectrum at {assessmentNsr?.label ?? "selected NSR"}</h4><table><thead><tr><th>Octave band, Hz</th>{octaveBands.map((band) => <th key={band}>{band}</th>)}</tr></thead><tbody><tr><td>Predicted receptor Lp, dB</td>{(result.receiverBands ?? octaveBands.map(() => NaN)).map((band, index) => <td key={octaveBands[index]}>{fixed(band)}</td>)}</tr></tbody></table></div></section>
+                <section className="report-section"><span className="section-no">04</span><div><h3>Source and propagation data</h3><div className="report-data-grid"><ReportDatum label="Modelled sources" value={`${planSummary.sources.length}`} /><ReportDatum label="Equipment groups" value={`${Object.keys(sourceGroups).length}`} /><ReportDatum label="Included paths" value={`${assessmentPaths.length}`} /><ReportDatum label="Assessed NSR" value={assessmentNsr?.label ?? "Not mapped"} /><ReportDatum label="Nearest path" value={mappedDistance ? `${mappedDistance.toFixed(1)} m` : "Not mapped"} /></div><h4>Per-source acoustic assumptions</h4><table><thead><tr><th>Source</th><th>Group / description</th><th>LwA</th><th>Directivity</th><th>Agr (manual)</th><th>Manual barrier allowance</th></tr></thead><tbody>{planSummary.sources.map((source) => { const model = sourceModelFor(source.id); const group = sourceGroups[sourceGroupAssignments[source.id]]; return <tr key={source.id}><td>{source.label}</td><td>{group?.name ?? model.description}</td><td>{fixed(toDb(model.bands.map((level, index) => level + aWeighting[index])))} dB</td><td>Q{model.directivity}</td><td>{fixed(model.groundAttenuation)} dB</td><td>{fixed(model.barrierAttenuation)} dB</td></tr>; })}</tbody></table><p className="helper">Per-path barrier screening from mapped walls is geometry-dependent and shown in the mapped source-to-receptor paths table above, not here.</p><p className="helper">Atmospheric absorption applied per ISO 9613-1 at 10°C / 70% RH reference conditions (0.0001–0.117 dB/m across the 63 Hz–8 kHz octave bands), applied per metre of slant path distance in each source-to-receptor calculation.</p><h4>Combined predicted spectrum at {assessmentNsr?.label ?? "selected NSR"}</h4><table><thead><tr><th>Octave band, Hz</th>{octaveBands.map((band) => <th key={band}>{band}</th>)}</tr></thead><tbody><tr><td>Predicted receptor Lp, dB</td>{(result.receiverBands ?? octaveBands.map(() => NaN)).map((band, index) => <td key={octaveBands[index]}>{fixed(band)}</td>)}</tr></tbody></table></div></section>
                 <section className="report-section"><span className="section-no">05</span><div><h3>Combined NSR schedule</h3><p>Rating level and BS 4142 indication for every mapped noise-sensitive receptor, calculated using the assessment period, on-time and character corrections set for this report.</p><table><thead><tr><th>NSR</th><th>Type</th><th>Assessment height</th><th>Façade</th><th>Rating level, dB</th><th>Vs. background, dB</th><th>Indication</th></tr></thead><tbody>{receptorResults.map(({ nsr, rating, excess, impact }) => <tr key={nsr.id}><td>{nsr.label}</td><td>{nsr.receptorType}</td><td>{fixed(nsr.height)} m</td><td>{nsr.facadeReflection ? "+3 dB" : "Free-field"}</td><td>{fixed(rating)}</td><td>{excess > 0 ? "+" : ""}{fixed(excess)}</td><td>{impact.code}</td></tr>)}</tbody></table></div></section>
-                <section className="report-section"><span className="section-no">06</span><div><h3>BS 4142 calculation record</h3><div className="calculation-record"><span>Specific sound level <b>{fixed(result.specific)} dB</b></span><span>Character correction <b>+{result.characterCorrection} dB</b></span><span>Rating level <b>{fixed(result.rating)} dB</b></span><span>Background sound level <b>{fixed(background)} dB</b></span><span className="total">Rating minus background <b>{result.excess > 0 ? "+" : ""}{fixed(result.excess)} dB</b></span></div><h4>Professional review items</h4><ul className="review-list"><li><span>□</span> Confirm source data, operating condition and applicable equipment noise test code.</li><li><span>□</span> Validate imported drawing scale, receptor coordinates and assessment heights.</li><li><span>□</span> Check barrier geometry and declared absorption/insulation data against supplier evidence.</li><li><span>□</span> Validate terrain, screening, reflection, ground and meteorological assumptions.</li><li><span>□</span> Establish a representative background level from a documented survey.</li><li><span>□</span> Justify character corrections and evaluate the full acoustic context.</li><li><span>□</span> Complete project-specific uncertainty and mitigation sensitivity analyses.</li></ul></div></section>
+                <section className="report-section"><span className="section-no">06</span><div><h3>BS 4142 calculation record</h3><div className="calculation-record"><span>Specific sound level <b>{fixed(result.specific)} dB</b></span><span>Reference time interval, T<sub>r</sub> <b>{referenceInterval} min</b></span><span>Character correction <b>+{result.characterCorrection} dB</b></span><span>Rating level <b>{fixed(result.rating)} dB</b></span><span>Background sound level <b>{fixed(background)} dB</b></span><span className="total">Rating minus background <b>{result.excess > 0 ? "+" : ""}{fixed(result.excess)} dB</b></span></div><h4>Professional review items</h4><ul className="review-list"><li><span>□</span> Confirm source data, operating condition and applicable equipment noise test code.</li><li><span>□</span> Validate imported drawing scale, receptor coordinates and assessment heights.</li><li><span>□</span> Check barrier geometry and declared absorption/insulation data against supplier evidence.</li><li><span>□</span> Validate terrain, screening, reflection, ground and meteorological assumptions.</li><li><span>□</span> Establish a representative background level from a documented survey.</li><li><span>□</span> Justify character corrections and evaluate the full acoustic context.</li><li><span>□</span> Complete project-specific uncertainty and mitigation sensitivity analyses.</li></ul></div></section>
                 <footer className="report-footer"><p><b>Important:</b> This document is a calculation-assisted draft, not a certificate of conformity. It must be checked and signed by a competent acoustic practitioner before planning, permitting, procurement or legal reliance.</p><span>AF-2026-001 · Rev 01</span></footer>
               </article>
             </>
