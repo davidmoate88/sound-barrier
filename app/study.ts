@@ -44,10 +44,10 @@ export type StudySnapshot = {
   sourceModels: Record<string, SourceAcousticModel>;
   sourceGroups: Record<string, SourceGroup>;
   sourceGroupAssignments: Record<string, string>;
-  facade: boolean;
   runtime: number;
   period: "day" | "night";
-  background: number;
+  backgroundDay: number;
+  backgroundNight: number;
   tonality: number;
   impulsivity: number;
   intermittency: number;
@@ -69,10 +69,10 @@ export function emptyStudySnapshot(): StudySnapshot {
     sourceModels: {},
     sourceGroups: defaultSourceGroups,
     sourceGroupAssignments: {},
-    facade: true,
     runtime: 60,
     period: "night",
-    background: 34,
+    backgroundDay: 45,
+    backgroundNight: 34,
     tonality: 2,
     impulsivity: 0,
     intermittency: 3,

@@ -34,6 +34,7 @@ export type Nsr = {
   y: number;
   height: number;
   receptorType: "Dwelling" | "School" | "Office" | "Other";
+  facadeReflection: boolean;
 };
 
 export type AcousticWall = {
@@ -63,7 +64,31 @@ export type PathDatum = {
   nsrLabel: string;
   horizontalDistance: number;
   slantDistance: number;
+  barrierScreening: number[];
+  screeningWallLabel: string | null;
 };
+
+export const octaveBands = [63, 125, 250, 500, 1000, 2000, 4000, 8000] as const;
+const SPEED_OF_SOUND = 343;
+
+// Kurze-Anderson single-edge diffraction approximation (engineering form of ISO 9613-2's
+// barrier term): Dz = 10 log10(3 + 20N), N the Fresnel number from the path difference z.
+// Capped at 24 dB, the conventional ceiling for a single thin screen without ground/multiple
+// reflection interactions - a screening-tool simplification, not the full apportioned ISO formula.
+function diffractionAttenuation(pathDifference: number, frequency: number): number {
+  if (pathDifference <= 0) return 0;
+  const fresnelNumber = (2 * pathDifference * frequency) / SPEED_OF_SOUND;
+  return Math.min(24, Math.max(0, 10 * Math.log10(3 + 20 * fresnelNumber)));
+}
+
+function segmentIntersection(a: Point, b: Point, c: Point, d: Point): Point | null {
+  const denom = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x);
+  if (Math.abs(denom) < 1e-9) return null;
+  const t = ((c.x - a.x) * (d.y - c.y) - (c.y - a.y) * (d.x - c.x)) / denom;
+  const u = ((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) / denom;
+  if (t <= 0 || t >= 1 || u <= 0 || u >= 1) return null;
+  return { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) };
+}
 
 type DrawingSummary = {
   fileName: string;
@@ -221,17 +246,66 @@ export function PlanWorkspace({ onChange, onContinue, restoreRequest }: { onChan
     });
   }, [placement, sitePpm, siteSize, sources]);
 
+  const mappedWalls = useMemo(() => {
+    if (!placement || !sitePpm) return [];
+    const angle = placement.rotation * Math.PI / 180;
+    return walls.map((wall) => {
+      const points = wall.points.length ? wall.points : [wall.a, wall.b];
+      const sitePoints = points.map((point) => {
+        const localX = (point.x - 0.5) * placement.width;
+        const localY = (point.y - 0.5) * placement.depth;
+        const rotatedX = localX * Math.cos(angle) - localY * Math.sin(angle);
+        const rotatedY = localX * Math.sin(angle) + localY * Math.cos(angle);
+        return {
+          x: placement.x + rotatedX * sitePpm / siteSize.width,
+          y: placement.y + rotatedY * sitePpm / siteSize.height,
+        };
+      });
+      return { ...wall, sitePoints };
+    });
+  }, [placement, sitePpm, siteSize, walls]);
+
   const paths = useMemo<PathDatum[]>(() => {
     if (!sitePpm) return [];
+    const toReal = (point: Point) => ({ x: point.x * siteSize.width / sitePpm, y: point.y * siteSize.height / sitePpm });
+    const wallSegmentsReal = mappedWalls.map((wall) => ({
+      wall,
+      segments: wall.sitePoints.slice(1).map((point, index) => [toReal(wall.sitePoints[index]), toReal(point)] as const),
+    }));
     return mappedSources.flatMap((source) => nsrs.map((nsr) => {
-      const dx = (source.siteX - nsr.x) * siteSize.width / sitePpm;
-      const dy = (source.siteY - nsr.y) * siteSize.height / sitePpm;
-      const horizontalDistance = Math.hypot(dx, dy);
+      const sourceReal = toReal({ x: source.siteX, y: source.siteY });
+      const nsrReal = toReal(nsr);
+      const horizontalDistance = Math.hypot(sourceReal.x - nsrReal.x, sourceReal.y - nsrReal.y);
       const sourceHeight = sourceCentreHeight(source);
       const slantDistance = Math.hypot(horizontalDistance, sourceHeight - nsr.height);
-      return { sourceId: source.id, sourceLabel: source.label, nsrId: nsr.id, nsrLabel: nsr.label, horizontalDistance, slantDistance };
+
+      // The wall whose diffracted route adds the most extra path length dominates screening;
+      // near-adjacent screens aren't summed (that would overstate attenuation).
+      let dominantPathDifference = 0;
+      let screeningWallLabel: string | null = null;
+      for (const { wall, segments } of wallSegmentsReal) {
+        for (const [segA, segB] of segments) {
+          const crossing = segmentIntersection(sourceReal, nsrReal, segA, segB);
+          if (!crossing) continue;
+          const d1 = Math.hypot(crossing.x - sourceReal.x, crossing.y - sourceReal.y);
+          const d2 = Math.hypot(crossing.x - nsrReal.x, crossing.y - nsrReal.y);
+          const wallTop = wall.baseLevel + wall.height;
+          // d_sw + d_wr - d_direct is positive for ANY off-line point (triangle inequality), so
+          // it's not by itself proof of shielding. Only route via the wall top when it actually
+          // protrudes above the direct line-of-sight at the crossing - otherwise sound clears it.
+          const losHeightAtCrossing = sourceHeight + (nsr.height - sourceHeight) * (d1 / (d1 + d2));
+          if (wallTop <= losHeightAtCrossing) continue;
+          const dSourceToWall = Math.hypot(d1, wallTop - sourceHeight);
+          const dWallToReceiver = Math.hypot(d2, wallTop - nsr.height);
+          const pathDifference = dSourceToWall + dWallToReceiver - slantDistance;
+          if (pathDifference > dominantPathDifference) { dominantPathDifference = pathDifference; screeningWallLabel = wall.label; }
+        }
+      }
+      const barrierScreening = octaveBands.map((band) => diffractionAttenuation(dominantPathDifference, band));
+
+      return { sourceId: source.id, sourceLabel: source.label, nsrId: nsr.id, nsrLabel: nsr.label, horizontalDistance, slantDistance, barrierScreening, screeningWallLabel };
     }));
-  }, [mappedSources, nsrs, sitePpm, siteSize]);
+  }, [mappedSources, mappedWalls, nsrs, sitePpm, siteSize]);
 
   useEffect(() => {
     if (!restoreRequest || restoreRequest.token === appliedRestoreTokenRef.current) return;
@@ -535,7 +609,7 @@ export function PlanWorkspace({ onChange, onContinue, restoreRequest }: { onChan
       setPlacement(next); setSelected({ type: "detail" }); setTool("select"); return;
     }
     if (stage === "site" && tool === "nsr") {
-      const nsr: Nsr = { id: crypto.randomUUID(), label: `NSR-${String(nsrs.length + 1).padStart(2, "0")}`, x: point.x, y: point.y, height: 1.5, receptorType: "Dwelling" };
+      const nsr: Nsr = { id: crypto.randomUUID(), label: `NSR-${String(nsrs.length + 1).padStart(2, "0")}`, x: point.x, y: point.y, height: 1.5, receptorType: "Dwelling", facadeReflection: true };
       setNsrs((value) => [...value, nsr]); setSelected({ type: "nsr", id: nsr.id }); setTool("select"); return;
     }
     setSelected(null);
@@ -693,7 +767,7 @@ export function PlanWorkspace({ onChange, onContinue, restoreRequest }: { onChan
           {selectedSource && <SourceProperties source={selectedSource} onChange={(patch) => updateSource(selectedSource.id, patch)} onDuplicate={() => duplicateSource(selectedSource)} onDelete={deleteSelected} />}
           {selectedWall && <WallProperties wall={selectedWall} length={wallLength(selectedWall)} onChange={(patch) => updateWall(selectedWall.id, patch)} onDelete={deleteSelected} />}
           {selected?.type === "detail" && placement && <><div className="card-header"><div><p className="eyebrow">Linked detail model</p><h2>Placed footprint</h2></div><span className="property-icon detail">▣</span></div><p className="property-intro">The entire detailed drawing, including its sources and walls, is registered on the wider plan.</p><div className="property-pair"><NumberField label="Width" value={placement.width} unit="m" min={0.5} onChange={(width) => setPlacement({ ...placement, width })} /><NumberField label="Depth" value={placement.depth} unit="m" min={0.5} onChange={(depth) => setPlacement({ ...placement, depth })} /></div><NumberField label="Rotation" value={placement.rotation} unit="°" step={1} onChange={(rotation) => setPlacement({ ...placement, rotation })} /><div className="linked-model-card" style={{ backgroundImage: detailPreview ? `url(${detailPreview})` : undefined }}><span>{sources.length} 3D sources</span><span>{walls.length} barriers</span></div><button className="text-button danger" onClick={deleteSelected}>Remove detail from site plan</button></>}
-          {selectedNsr && <><div className="card-header"><div><p className="eyebrow">Noise-sensitive receptor</p><h2>{selectedNsr.label}</h2></div><span className="property-icon nsr">◎</span></div><label className="property-field"><span>Reference</span><input value={selectedNsr.label} onChange={(event) => updateNsr(selectedNsr.id, { label: event.target.value })} /></label><label className="property-field"><span>Receptor type</span><select value={selectedNsr.receptorType} onChange={(event) => updateNsr(selectedNsr.id, { receptorType: event.target.value as Nsr["receptorType"] })}><option>Dwelling</option><option>School</option><option>Office</option><option>Other</option></select></label><NumberField label="Assessment height" value={selectedNsr.height} unit="m" min={0} onChange={(height) => updateNsr(selectedNsr.id, { height })} />{selectedPaths.length > 0 && <div className="path-list"><b>Mapped source paths</b>{selectedPaths.sort((a, b) => a.horizontalDistance - b.horizontalDistance).map((path) => <span key={path.sourceId}><i>{path.sourceLabel}</i><strong>{path.horizontalDistance.toFixed(1)} m</strong><small>{path.slantDistance.toFixed(1)} m 3D</small></span>)}</div>}<button className="text-button danger" onClick={deleteSelected}>Delete receptor</button></>}
+          {selectedNsr && <><div className="card-header"><div><p className="eyebrow">Noise-sensitive receptor</p><h2>{selectedNsr.label}</h2></div><span className="property-icon nsr">◎</span></div><label className="property-field"><span>Reference</span><input value={selectedNsr.label} onChange={(event) => updateNsr(selectedNsr.id, { label: event.target.value })} /></label><label className="property-field"><span>Receptor type</span><select value={selectedNsr.receptorType} onChange={(event) => updateNsr(selectedNsr.id, { receptorType: event.target.value as Nsr["receptorType"] })}><option>Dwelling</option><option>School</option><option>Office</option><option>Other</option></select></label><NumberField label="Assessment height" value={selectedNsr.height} unit="m" min={0} onChange={(height) => updateNsr(selectedNsr.id, { height })} /><label className="property-field facade-control"><span>Façade reflection</span><button type="button" className={selectedNsr.facadeReflection ? "active" : ""} onClick={() => updateNsr(selectedNsr.id, { facadeReflection: !selectedNsr.facadeReflection })}>{selectedNsr.facadeReflection ? "+3 dB enabled" : "Not applied"}</button></label>{selectedPaths.length > 0 && <div className="path-list"><b>Mapped source paths</b>{selectedPaths.sort((a, b) => a.horizontalDistance - b.horizontalDistance).map((path) => <span key={path.sourceId}><i>{path.sourceLabel}</i><strong>{path.horizontalDistance.toFixed(1)} m</strong><small>{path.slantDistance.toFixed(1)} m 3D</small></span>)}</div>}<button className="text-button danger" onClick={deleteSelected}>Delete receptor</button></>}
           {!selectedSource && !selectedWall && !selectedNsr && selected?.type !== "detail" && tool !== "calibrate" && <div className="properties-empty"><span>↖</span><h2>Nothing selected</h2><p>{stage === "detail" ? "Select a 3D source or wall to edit its footprint, elevation and acoustic properties." : "Select the placed detail model or an NSR to edit its position and height."}</p></div>}
         </aside>
       </div>
