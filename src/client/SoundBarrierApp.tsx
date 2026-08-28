@@ -1,7 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AppShell, ContentHead, DataTable, StepTabs, TOOL_ORDER, type AppShellToolNavItem } from "@engcore/design-system";
 import { emptyPlanSummary, octaveBands, PlanWorkspace, sourceCentreHeight, type PathDatum, type PlanSummary } from "./PlanWorkspace";
 import { defaultSourceGroups, defaultSourceModel, emptyStudySnapshot, type SourceAcousticModel, type SourceGroup, type StudyListItem, type StudySnapshot } from "./study";
 import { signInPath } from "./auth";
+
+const TOOL_DOMAINS: Record<string, string> = {
+  cableGrid: "https://cable.engcore.co.uk",
+  protectionStudies: "https://protection.engcore.co.uk",
+  gridCodeCheck: "https://gridcode.engcore.co.uk",
+  atex: "https://atex.engcore.co.uk",
+  pipeline: "https://pipeline.engcore.co.uk",
+  cdm: "https://cdm.engcore.co.uk",
+};
+
+const TOOL_NAV_ITEMS: AppShellToolNavItem[] = TOOL_ORDER.map((tool) => ({
+  tool,
+  href: tool === "soundBarrier" ? "/" : TOOL_DOMAINS[tool],
+  active: tool === "soundBarrier",
+  locked: tool !== "soundBarrier",
+}));
+
+function initialsFor(name: string | null, email: string): string {
+  const source = (name ?? email).trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  const letters = parts.length > 1 ? `${parts[0][0]}${parts[parts.length - 1][0]}` : source.slice(0, 2);
+  return letters.toUpperCase();
+}
 
 const aWeighting = [-26.2, -16.1, -8.6, -3.2, 0, 1.2, 1, -1.1];
 const atmosphericRate = [0.0001, 0.0003, 0.0006, 0.0012, 0.0025, 0.006, 0.018, 0.06];
@@ -56,7 +80,15 @@ export default function Home() {
   const [saveError, setSaveError] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
   const [restoreRequest, setRestoreRequest] = useState<{ token: number; summary: PlanSummary } | null>(null);
+  const [identity, setIdentity] = useState<{ name: string | null; email: string } | null>(null);
   const signInHref = signInPath("/");
+
+  useEffect(() => {
+    fetch("/api/me")
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data: { name: string | null; email: string } | null) => setIdentity(data))
+      .catch(() => setIdentity(null));
+  }, []);
 
   const operationIdRef = useRef(0);
   const lastCleanSnapshotRef = useRef<string | null>(null);
@@ -467,73 +499,72 @@ export default function Home() {
     { id: "report", number: "04", label: "Technical report", meta: "Audit-ready draft" },
   ];
 
-  return (
-    <main className="app-shell">
-      <header className="topbar">
-        <button className="brand" onClick={() => setView("plan")} aria-label="Go to site geometry">
-          <span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span>
-          <span>ACOUSTIC<span>FIELD</span></span>
-        </button>
-        <div className="topbar-fields">
-          <div className="project-switcher">
-            <span className="eyebrow">Active study</span>
-            <input aria-label="Project name" value={project} onChange={(event) => setProject(event.target.value)} />
-          </div>
-          <div className="project-switcher">
-            <span className="eyebrow">Prepared by</span>
-            <input aria-label="Prepared by" value={preparedBy} onChange={(event) => setPreparedBy(event.target.value)} placeholder="Acoustic practitioner" />
-          </div>
-        </div>
-        <div className="top-actions">
-          <div className="studies-menu">
-            <button className="button ghost" onClick={() => setStudiesOpen((open) => !open)}>Studies{studies.length ? ` (${studies.length})` : ""}</button>
-            {studiesOpen && <div className="studies-panel">
-              <div className="studies-panel-head"><b>Saved studies</b>{!authRequired && <button className="text-button" onClick={newStudy}>+ New study</button>}</div>
-              {authRequired ? (
-                <div className="signin-prompt">
-                  <p className="helper">Sign in to save studies and see the ones you've already saved.</p>
-                  <a className="button primary wide" href={signInHref}>Sign in</a>
-                </div>
-              ) : <>
-                {studiesLoading && <p className="helper">Loading…</p>}
-                {studiesError && <p className="helper error">{studiesError}</p>}
-                {!studiesLoading && !studies.length && !studiesError && <p className="helper">No studies saved yet.</p>}
-                <ul className="studies-list">
-                  {studies.map((item) => (
-                    <li key={item.id} className={item.id === studyId ? "active" : ""}>
-                      <button onClick={() => void openStudy(item.id)}>
-                        <b>{item.name}</b>
-                        <small>{item.preparedBy || "Acoustic practitioner"} · {new Date(item.updatedAt).toLocaleString()}</small>
-                      </button>
-                      <button className="text-button danger" onClick={() => void deleteStudy(item.id)} aria-label={`Delete ${item.name}`}>✕</button>
-                    </li>
-                  ))}
-                </ul>
-              </>}
-            </div>}
-          </div>
-          <span className={`saved-state ${saveState}`}><span />{saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved to database" : saveState === "signed-out" ? <a href={signInHref}>Sign in to save</a> : saveState === "error" ? "Save failed" : "Not yet saved"}</span>
-          <button className="button ghost" onClick={() => void saveStudy()} disabled={saveState === "saving"}>Save</button>
-          <button className="button ghost" onClick={() => setView("report")}>Review report</button>
-          <button className="button primary" onClick={() => { setView("report"); setTimeout(() => window.print(), 100); }}>Export PDF</button>
-        </div>
-      </header>
+  const activeStepIndex = sections.findIndex((section) => section.id === view);
 
-      <div className="workflow-header">
-        <div className="workflow-title"><span>Assessment workflow</span><small>Geometry → model → assessment → report</small></div>
-        <nav aria-label="Assessment sections">
-          {sections.map((section) => (
-            <button key={section.id} className={`rail-item ${view === section.id ? "active" : ""}`} onClick={() => setView(section.id)}>
-              <span className="rail-number">{section.number}</span>
-              <span><strong>{section.label}</strong><small>{section.meta}</small></span>
-            </button>
-          ))}
-        </nav>
-        <div className="standards-note">
-          <span className="note-icon">§</span>
-          <div><strong>Standards register</strong><p>6 editions indexed</p></div>
-        </div>
-      </div>
+  return (
+    <AppShell
+      activeTool="soundBarrier"
+      project={{ id: studyId ?? "unsaved", name: project }}
+      projects={studies.map((item) => ({ id: item.id, name: item.name }))}
+      onProjectChange={(id) => void openStudy(id)}
+      projectNavItems={[]}
+      toolNavItems={TOOL_NAV_ITEMS}
+      user={{ initials: identity ? initialsFor(identity.name, identity.email) : "–" }}
+    >
+      <ContentHead
+        breadcrumb={[{ label: "Sound Barrier" }]}
+        title="Sound Barrier"
+        division="soundBarrier"
+        meta={
+          <span className="content-head-meta">
+            <label>
+              <span>Active study</span>
+              <input aria-label="Project name" value={project} onChange={(event) => setProject(event.target.value)} />
+            </label>
+            <label>
+              <span>Prepared by</span>
+              <input aria-label="Prepared by" value={preparedBy} onChange={(event) => setPreparedBy(event.target.value)} placeholder="Acoustic practitioner" />
+            </label>
+            <span className="content-head-studies studies-menu">
+              <button className="button ghost" onClick={() => setStudiesOpen((open) => !open)}>Studies{studies.length ? ` (${studies.length})` : ""}</button>
+              {studiesOpen && <div className="studies-panel">
+                <div className="studies-panel-head"><b>Saved studies</b>{!authRequired && <button className="text-button" onClick={newStudy}>+ New study</button>}</div>
+                {authRequired ? (
+                  <div className="signin-prompt">
+                    <p className="helper">Sign in to save studies and see the ones you've already saved.</p>
+                    <a className="button primary wide" href={signInHref}>Sign in</a>
+                  </div>
+                ) : <>
+                  {studiesLoading && <p className="helper">Loading…</p>}
+                  {studiesError && <p className="helper error">{studiesError}</p>}
+                  {!studiesLoading && !studies.length && !studiesError && <p className="helper">No studies saved yet.</p>}
+                  <ul className="studies-list">
+                    {studies.map((item) => (
+                      <li key={item.id} className={item.id === studyId ? "active" : ""}>
+                        <button onClick={() => void openStudy(item.id)}>
+                          <b>{item.name}</b>
+                          <small>{item.preparedBy || "Acoustic practitioner"} · {new Date(item.updatedAt).toLocaleString()}</small>
+                        </button>
+                        <button className="text-button danger" onClick={() => void deleteStudy(item.id)} aria-label={`Delete ${item.name}`}>✕</button>
+                      </li>
+                    ))}
+                  </ul>
+                </>}
+              </div>}
+            </span>
+            <span className={`saved-state ${saveState}`}><span />{saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved to database" : saveState === "signed-out" ? <a href={signInHref}>Sign in to save</a> : saveState === "error" ? "Save failed" : "Not yet saved"}</span>
+          </span>
+        }
+        secondaryAction={{ label: "Save", onClick: () => void saveStudy() }}
+        primaryAction={{ label: "Export PDF", onClick: () => { setView("report"); setTimeout(() => window.print(), 100); } }}
+      />
+
+      <StepTabs
+        labels={sections.map((section) => `${section.number} · ${section.label}`)}
+        activeIndex={activeStepIndex}
+        division="soundBarrier"
+        onChange={(index) => setView(sections[index].id)}
+      />
 
       <div className="workspace">
         <section className="content">
@@ -582,7 +613,28 @@ export default function Home() {
 
                   <section className="card receptor-results-card">
                     <div className="card-header"><div><p className="eyebrow">All sources combined</p><h2>Receptor result schedule</h2></div><span className="verified-badge">Logarithmic sum</span></div>
-                    <div className="receptor-results-table"><div className="receptor-results-head"><span>NSR</span><span>Type / height</span><span>Sources</span><span>Nearest path</span><span>Combined L<sub>Aeq</sub></span><span /></div>{receptorResults.map(({ nsr, paths, steadyLevel }) => <div key={nsr.id}><span><b>{nsr.label}</b></span><span>{nsr.receptorType}<small>{nsr.height.toFixed(1)} m</small></span><span>{paths.length}</span><span>{paths.length ? `${Math.min(...paths.map((path) => path.horizontalDistance)).toFixed(1)} m` : "—"}</span><output>{fixed(steadyLevel)} dB</output><button onClick={() => { setAssessmentNsrId(nsr.id); setAssessmentSourceId("all"); setView("assessment"); }}>Assess →</button></div>)}</div>
+                    <DataTable
+                      gridTemplateColumns="1fr 1.1fr .55fr .8fr .9fr 70px"
+                      columns={[
+                        { key: "nsr", label: "NSR" },
+                        { key: "type", label: "Type / height" },
+                        { key: "sources", label: "Sources", align: "right" },
+                        { key: "path", label: "Nearest path", align: "right" },
+                        { key: "level", label: "Combined LAeq", align: "right" },
+                        { key: "action", label: "" },
+                      ]}
+                      rows={receptorResults.map(({ nsr, paths, steadyLevel }) => ({
+                        id: nsr.id,
+                        cells: {
+                          nsr: <b>{nsr.label}</b>,
+                          type: <>{nsr.receptorType}<br /><small>{nsr.height.toFixed(1)} m</small></>,
+                          sources: paths.length,
+                          path: paths.length ? `${Math.min(...paths.map((path) => path.horizontalDistance)).toFixed(1)} m` : "—",
+                          level: `${fixed(steadyLevel)} dB`,
+                          action: <button onClick={() => { setAssessmentNsrId(nsr.id); setAssessmentSourceId("all"); setView("assessment"); }}>Assess →</button>,
+                        },
+                      }))}
+                    />
                   </section>
 
                   <div className="bottom-action"><button className="button ghost" onClick={() => setView("plan")}>← Back to geometry</button><button className="button primary" onClick={() => { if (modelNsr) setAssessmentNsrId(modelNsr.id); setAssessmentSourceId("all"); setView("assessment"); }}>Continue to BS 4142 →</button></div>
@@ -642,19 +694,30 @@ export default function Home() {
               </div>
               {receptorResults.length > 0 && <section className="card receptor-results-card">
                 <div className="card-header"><div><p className="eyebrow">All mapped receptors / current period &amp; corrections</p><h2>Combined NSR schedule</h2></div><span className="verified-badge">BS 4142:2014+A1:2019</span></div>
-                <div className="receptor-results-table">
-                  <div className="receptor-results-head"><span>NSR</span><span>Type / height</span><span>Rating level</span><span>Vs. background</span><span>Indication</span><span /></div>
-                  {receptorResults.map(({ nsr, rating, excess, impact }) => (
-                    <div key={nsr.id}>
-                      <span><b>{nsr.label}</b></span>
-                      <span>{nsr.receptorType}<small>{nsr.height.toFixed(1)} m</small></span>
-                      <span>{fixed(rating)} dB</span>
-                      <output>{excess > 0 ? "+" : ""}{fixed(excess)} dB</output>
-                      <span className={`impact ${impact.tone}`}>{impact.code}</span>
-                      <button onClick={() => { setAssessmentNsrId(nsr.id); setAssessmentSourceId("all"); }}>{assessmentNsr?.id === nsr.id ? "Selected" : "Select →"}</button>
-                    </div>
-                  ))}
-                </div>
+                <DataTable
+                  gridTemplateColumns="1fr 1.1fr .8fr .85fr .75fr 90px"
+                  columns={[
+                    { key: "nsr", label: "NSR" },
+                    { key: "type", label: "Type / height" },
+                    { key: "rating", label: "Rating level", align: "right" },
+                    { key: "excess", label: "Vs. background", align: "right" },
+                    { key: "indication", label: "Indication" },
+                    { key: "action", label: "" },
+                  ]}
+                  division="soundBarrier"
+                  rows={receptorResults.map(({ nsr, rating, excess, impact }) => ({
+                    id: nsr.id,
+                    selected: assessmentNsr?.id === nsr.id,
+                    cells: {
+                      nsr: <b>{nsr.label}</b>,
+                      type: <>{nsr.receptorType}<br /><small>{nsr.height.toFixed(1)} m</small></>,
+                      rating: `${fixed(rating)} dB`,
+                      excess: `${excess > 0 ? "+" : ""}${fixed(excess)} dB`,
+                      indication: <span className={`impact ${impact.tone}`}>{impact.code}</span>,
+                      action: <button onClick={() => { setAssessmentNsrId(nsr.id); setAssessmentSourceId("all"); }}>{assessmentNsr?.id === nsr.id ? "Selected" : "Select →"}</button>,
+                    },
+                  }))}
+                />
                 <p className="helper">Every NSR is rated using the same assessment period, on-time and character corrections currently set above. Select a row to review its detailed calculation.</p>
               </section>}
               <div className="bottom-action"><button className="button ghost" onClick={() => setView("model")}>← Back to model</button><button className="button primary" onClick={() => setView("report")}>Build technical report →</button></div>
@@ -669,7 +732,7 @@ export default function Home() {
               </div>
               <article className="report-paper">
                 <header className="report-cover">
-                  <div className="report-brand"><span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span> ACOUSTICFIELD</div>
+                  <div className="report-brand"><span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span> SOUND BARRIER — ENGCORE</div>
                   <span className="draft-stamp">DRAFT FOR REVIEW</span>
                   <p>Environmental Sound Assessment</p><h2>{project || "Untitled project"}</h2>
                   <div className="report-meta"><span><small>Reference</small>AF-2026-001</span><span><small>Revision</small>01</span><span><small>Date</small>07 August 2026</span><span><small>Prepared by</small>{preparedByName}</span></div>
@@ -692,7 +755,7 @@ export default function Home() {
           )}
         </section>
       </div>
-    </main>
+    </AppShell>
   );
 }
 

@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@engcore/auth-client": "github:davidmoate88/engcore-auth-client",
+    "@engcore/design-system": "github:davidmoate88/engcore-design-system",
     "@fontsource/ibm-plex-mono": "^5.3.0",
     "@fontsource/ibm-plex-sans": "^5.3.0",
     "hono": "^4.6.14",
@@ -41,6 +42,9 @@
     "esbuild@0.28.2": true,
     "esbuild@0.28.1": true,
     "fsevents@2.3.3": true,
-    "github:davidmoate88/engcore-auth-client#45166417319dd96b41ad4fac943e7d0f946dddf5": true
+    "github:davidmoate88/engcore-auth-client#45166417319dd96b41ad4fac943e7d0f946dddf5": true,
+    "github:davidmoate88/engcore-design-system#d786f0a1f7cd20ef3eb2fb114be3b7f51d65a21d": true,
+    "github:davidmoate88/engcore-design-system#2a52bc577f2eae3fbb0fe57adfa2f89ee6df472e": true,
+    "github:davidmoate88/engcore-design-system#c4851570e95f55b29d4296bd94ed4f4862c16000": true
   }
 }
