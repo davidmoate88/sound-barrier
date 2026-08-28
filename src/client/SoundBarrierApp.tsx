@@ -83,6 +83,20 @@ export default function Home() {
   const [identity, setIdentity] = useState<{ name: string | null; email: string } | null>(null);
   const signInHref = signInPath("/");
 
+  // Sound-barrier is a Tier 1 — Linked tool (ADR-0005): it does not own a
+  // project list of its own. The platform passes project context in via
+  // deep-link query params on entry rather than the tool re-asking the
+  // user to pick a project — PEP-004 §10, "The platform shall pass
+  // project/system/asset context into integrated modules rather than
+  // requiring re-selection." "Studies" below is this tool's own saved
+  // scenarios, a separate concept from the platform's project.
+  const [platformProject] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get("projectId");
+    const name = params.get("projectName");
+    return id && name ? { id, name } : null;
+  });
+
   useEffect(() => {
     fetch("/api/me")
       .then((response) => (response.ok ? response.json() : null))
@@ -504,9 +518,8 @@ export default function Home() {
   return (
     <AppShell
       activeTool="soundBarrier"
-      project={{ id: studyId ?? "unsaved", name: project }}
-      projects={studies.map((item) => ({ id: item.id, name: item.name }))}
-      onProjectChange={(id) => void openStudy(id)}
+      project={platformProject ?? { id: "none", name: "No project — opened directly" }}
+      projects={platformProject ? [platformProject] : []}
       projectNavItems={[]}
       toolNavItems={TOOL_NAV_ITEMS}
       user={{ initials: identity ? initialsFor(identity.name, identity.email) : "–" }}
