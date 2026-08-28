@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppShell, ContentHead, DataTable, StepTabs, TOOL_ORDER, type AppShellToolNavItem } from "@engcore/design-system";
+import type { ResolvedIdentity } from "@engcore/auth-client";
 import { emptyPlanSummary, octaveBands, PlanWorkspace, sourceCentreHeight, type PathDatum, type PlanSummary } from "./PlanWorkspace";
 import { defaultSourceGroups, defaultSourceModel, emptyStudySnapshot, type SourceAcousticModel, type SourceGroup, type StudyListItem, type StudySnapshot } from "./study";
 import { signInPath } from "./auth";
@@ -13,12 +14,18 @@ const TOOL_DOMAINS: Record<string, string> = {
   cdm: "https://cdm.engcore.co.uk",
 };
 
-const TOOL_NAV_ITEMS: AppShellToolNavItem[] = TOOL_ORDER.map((tool) => ({
-  tool,
-  href: tool === "soundBarrier" ? "/" : TOOL_DOMAINS[tool],
-  active: tool === "soundBarrier",
-  locked: tool !== "soundBarrier",
-}));
+// `/api/me` returns the full ENGcore identity (see worker's `requireSession`
+// + `c.var.identity`), so `productAccess` is already on the wire — the
+// client just needs to keep it in its local type instead of narrowing it
+// away, so real entitlement (direct product grant OR a covering
+// organization/division grant, both flattened into `productAccess` by
+// engcore-auth) can drive nav locking below.
+type ClientIdentity = Pick<ResolvedIdentity, "name" | "email" | "productAccess" | "isPlatformOwner">;
+
+function hasToolAccess(identity: ClientIdentity | null, tool: string): boolean {
+  if (!identity) return false;
+  return identity.isPlatformOwner || identity.productAccess.some((access) => access.productKey === tool);
+}
 
 function initialsFor(name: string | null, email: string): string {
   const source = (name ?? email).trim();
@@ -80,8 +87,15 @@ export default function Home() {
   const [saveError, setSaveError] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
   const [restoreRequest, setRestoreRequest] = useState<{ token: number; summary: PlanSummary } | null>(null);
-  const [identity, setIdentity] = useState<{ name: string | null; email: string } | null>(null);
+  const [identity, setIdentity] = useState<ClientIdentity | null>(null);
   const signInHref = signInPath("/");
+
+  const toolNavItems: AppShellToolNavItem[] = useMemo(() => TOOL_ORDER.map((tool) => ({
+    tool,
+    href: tool === "soundBarrier" ? "/" : TOOL_DOMAINS[tool],
+    active: tool === "soundBarrier",
+    locked: tool === "soundBarrier" ? false : !hasToolAccess(identity, tool),
+  })), [identity]);
 
   // Sound-barrier is a Tier 1 — Linked tool (ADR-0005): it does not own a
   // project list of its own. The platform passes project context in via
@@ -100,7 +114,7 @@ export default function Home() {
   useEffect(() => {
     fetch("/api/me")
       .then((response) => (response.ok ? response.json() : null))
-      .then((data: { name: string | null; email: string } | null) => setIdentity(data))
+      .then((data: ClientIdentity | null) => setIdentity(data))
       .catch(() => setIdentity(null));
   }, []);
 
@@ -521,7 +535,7 @@ export default function Home() {
       project={platformProject ?? { id: "none", name: "No project — opened directly" }}
       projects={platformProject ? [platformProject] : []}
       projectNavItems={[]}
-      toolNavItems={TOOL_NAV_ITEMS}
+      toolNavItems={toolNavItems}
       user={{ initials: identity ? initialsFor(identity.name, identity.email) : "–" }}
     >
       <ContentHead

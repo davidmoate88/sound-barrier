@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../types";
-import { requireSession } from "../middleware/session";
+import { requireProductAccess, requireSession } from "../middleware/session";
 import { parseStudyPayload } from "./validate";
 import {
   createStudy,
@@ -23,7 +23,7 @@ function toRouteErrorMessage(error: unknown) {
 }
 
 const studies = new Hono<AppEnv>();
-studies.use("*", requireSession);
+studies.use("*", requireSession, requireProductAccess("soundBarrier"));
 
 studies.get("/", async (c) => {
   try {

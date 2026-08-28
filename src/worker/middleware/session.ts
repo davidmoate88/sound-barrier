@@ -19,3 +19,29 @@ export async function requireSession(
   c.set("identity", identity);
   await next();
 }
+
+/**
+ * Hono middleware factory gating a route on product entitlement. Must run
+ * after `requireSession` (reads `c.var.identity`). `identity.productAccess`
+ * already carries both direct per-product grants and whole-division grants
+ * flattened into per-product rows by engcore-auth's `resolveSession` (see
+ * that repo's src/auth/session.ts) — a division ("engineering" /
+ * "health-safety") grant that covers this product shows up here the same
+ * way a direct product grant does, so a single `productKey` membership
+ * check covers both. Platform owners (a separate, org-independent tier)
+ * always pass.
+ */
+export function requireProductAccess(productKey: string) {
+  return async function requireProductAccessMiddleware(
+    c: Context<AppEnv>,
+    next: Next,
+  ): Promise<Response | void> {
+    const identity = c.var.identity;
+    const entitled =
+      identity.isPlatformOwner ||
+      identity.productAccess.some((access) => access.productKey === productKey);
+    if (!entitled) return c.json({ error: "forbidden" }, 403);
+
+    await next();
+  };
+}
