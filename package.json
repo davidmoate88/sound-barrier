@@ -15,6 +15,7 @@
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote"
   },
   "dependencies": {
+    "@engcore/auth-client": "github:davidmoate88/engcore-auth-client",
     "@fontsource/ibm-plex-mono": "^5.3.0",
     "@fontsource/ibm-plex-sans": "^5.3.0",
     "hono": "^4.6.14",
@@ -39,6 +40,7 @@
     "workerd@1.20260826.1": true,
     "esbuild@0.28.2": true,
     "esbuild@0.28.1": true,
-    "fsevents@2.3.3": true
+    "fsevents@2.3.3": true,
+    "github:davidmoate88/engcore-auth-client#45166417319dd96b41ad4fac943e7d0f946dddf5": true
   }
 }

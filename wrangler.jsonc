@@ -11,6 +11,13 @@
     "run_worker_first": ["/api/*"]
   },
   "account_id": "94872e235e9445aef55b39dcce84dfa5",
+  // Same parent domain as engcore-auth (auth.engcore.co.uk,
+  // AUTH_COOKIE_DOMAIN=".engcore.co.uk") — required for the Auth.js session
+  // cookie set on sign-in to be visible here; the default *.workers.dev
+  // host is a different origin and can never see it. If this custom domain
+  // isn't provisioned on the account yet, `wrangler deploy` will surface
+  // that — don't assume it's live without checking.
+  "routes": [{ "pattern": "sound.engcore.co.uk", "custom_domain": true }],
   "d1_databases": [
     {
       "binding": "DB",
@@ -18,5 +25,6 @@
       "database_id": "843183ba-e74a-43b9-902f-1ce8bb40e40d",
       "migrations_dir": "migrations"
     }
-  ]
+  ],
+  "services": [{ "binding": "ENGCORE_AUTH", "service": "engcore-auth" }]
 }
