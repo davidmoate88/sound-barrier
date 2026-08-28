@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sound-barrier",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-08-26",
+  // Static assets are built and served by the @cloudflare/vite-plugin; the
+  // plugin populates `assets.directory` (the client build output) and the
+  // ASSETS binding automatically. We only pin the routing behavior here.
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "account_id": "94872e235e9445aef55b39dcce84dfa5",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "sound-barrier-db",
+      "database_id": "843183ba-e74a-43b9-902f-1ce8bb40e40d",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

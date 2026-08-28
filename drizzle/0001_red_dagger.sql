@@ -1,1 +1,0 @@
-ALTER TABLE `studies` ADD `user_id` text;
