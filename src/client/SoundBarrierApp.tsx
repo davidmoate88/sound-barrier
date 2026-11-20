@@ -4,6 +4,7 @@ import type { ResolvedIdentity } from "@engcore/auth-client";
 import { emptyPlanSummary, octaveBands, PlanWorkspace, sourceCentreHeight, type PathDatum, type PlanSummary } from "./PlanWorkspace";
 import { defaultSourceGroups, defaultSourceModel, emptyStudySnapshot, type SourceAcousticModel, type SourceGroup, type StudyListItem, type StudySnapshot } from "./study";
 import { signInPath } from "./auth";
+import { atmosphericRate, onTimeCorrection, referenceMinutes as bs4142ReferenceMinutes } from "./bs4142.mjs";
 
 const TOOL_DOMAINS: Record<string, string> = {
   cableGrid: "https://cable.engcore.co.uk",
@@ -35,7 +36,6 @@ function initialsFor(name: string | null, email: string): string {
 }
 
 const aWeighting = [-26.2, -16.1, -8.6, -3.2, 0, 1.2, 1, -1.1];
-const atmosphericRate = [0.0001, 0.0003, 0.0006, 0.0012, 0.0025, 0.006, 0.018, 0.06];
 
 type View = "plan" | "model" | "assessment" | "report";
 
@@ -450,8 +450,8 @@ export default function Home() {
   }
 
   function rateReceiverBands(receiverBands: number[] | null) {
-    const referenceMinutes = period === "day" ? 960 : 900;
-    const timeCorrection = 10 * Math.log10(Math.min(runtime, referenceMinutes) / referenceMinutes);
+    const referenceMinutes = bs4142ReferenceMinutes(period);
+    const timeCorrection = onTimeCorrection(period, runtime);
     const characterCorrection = tonality + impulsivity + intermittency + otherCharacter;
     if (!receiverBands) {
       return {
@@ -502,7 +502,7 @@ export default function Home() {
       generated: new Date().toISOString(),
       project,
       preparedBy: preparedByName,
-      methodology: ["BS ISO 9613-2:2024", "BS 4142:2014+A1:2019"],
+      methodology: ["ISO 9613-2:1996 method", "BS 4142:2014+A1:2019"],
       sourceGroups,
       sources: planSummary.sources.map((source) => ({ geometry: source, groupId: sourceGroupAssignments[source.id] ?? null, acoustics: sourceModelFor(source.id) })),
       sitePlan: planSummary,
@@ -600,7 +600,7 @@ export default function Home() {
             <>
               <div className="page-heading">
                 <div><p className="eyebrow">Mapped propagation model / {planSummary.paths.length} source–NSR paths</p><h1>Define every source. Review every receptor.</h1><p>Attach acoustic data to each source from Step 1, then calculate its actual mapped path to every NSR.</p></div>
-                <div className="method-chip"><span>Method</span><strong>BS ISO 9613-2:2024</strong><small>Favourable propagation conditions</small></div>
+                <div className="method-chip"><span>Method</span><strong>ISO 9613-2:1996 method</strong><small>Favourable propagation conditions</small></div>
               </div>
               {!planSummary.sources.length || !planSummary.nsrs.length || !planSummary.paths.length ? <section className="card model-empty"><span>02</span><div><h2>Complete the mapped geometry first</h2><p>Step 2 needs at least one 3D source, one placed detail model and one NSR. Distances and source heights are taken directly from Step 1.</p></div><button className="button primary" onClick={() => setView("plan")}>Return to linked geometry</button></section> :
               <div className="propagation-workspace">
@@ -690,7 +690,7 @@ export default function Home() {
                 <section className="card assessment-inputs">
                   <div className="card-header"><div><p className="eyebrow">Temporal correction</p><h2>Assessment period</h2></div></div>
                   <div className="segment-control" role="group" aria-label="Assessment period"><button className={period === "day" ? "active" : ""} onClick={() => setPeriod("day")}>Day · 07:00–23:00</button><button className={period === "night" ? "active" : ""} onClick={() => setPeriod("night")}>Night · 23:00–07:00</button></div>
-                  <label className="range-field"><span><b>Equipment on-time</b><output>{runtime} min</output></span><input type="range" min="5" max={period === "day" ? 960 : 900} step="5" value={runtime} onChange={(event) => setRuntime(Number(event.target.value))} /></label>
+                  <label className="range-field"><span><b>Equipment on-time</b><output>{Math.min(runtime, period === "day" ? 60 : 15)} of {period === "day" ? 60 : 15} min</output></span><input type="range" min="1" max={period === "day" ? 60 : 15} step="1" value={Math.min(runtime, period === "day" ? 60 : 15)} onChange={(event) => setRuntime(Number(event.target.value))} /></label>
                   <label className="range-field"><span><b>Representative background, L<sub>A90,T</sub></b><output>{background} dB</output></span><input type="range" min="20" max="60" value={background} onChange={(event) => (period === "day" ? setBackgroundDay(Number(event.target.value)) : setBackgroundNight(Number(event.target.value)))} /><small className="helper">Day: {fixed(backgroundDay, 0)} dB · Night: {fixed(backgroundNight, 0)} dB</small></label>
                   <div className="calculation-strip"><span>Steady at {assessmentNsr?.label ?? "receptor"} <b>{fixed(result.steadySpecific)} dB</b></span><span>On-time correction <b>{fixed(result.timeCorrection)} dB</b></span><span>Specific level <b>{fixed(result.specific)} dB</b></span></div>
                 </section>
@@ -762,7 +762,7 @@ export default function Home() {
                   <div className="report-brand"><span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span> SOUND BARRIER — ENGCORE</div>
                   <span className="draft-stamp">DRAFT FOR REVIEW</span>
                   <p>Environmental Sound Assessment</p><h2>{project || "Untitled project"}</h2>
-                  <div className="report-meta"><span><small>Reference</small>AF-2026-001</span><span><small>Revision</small>01</span><span><small>Date</small>07 August 2026</span><span><small>Prepared by</small>{preparedByName}</span></div>
+                  <div className="report-meta"><span><small>Reference</small>AF-2026-001</span><span><small>Revision</small>01</span><span><small>Date</small>{new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "long", year: "numeric" })}</span><span><small>Prepared by</small>{preparedByName}</span></div>
                 </header>
                 <section className="report-section"><span className="section-no">01</span><div><h3>Executive summary</h3><p>A model was prepared to predict <b>{assessmentPaths.length} mapped source contribution{assessmentPaths.length === 1 ? "" : "s"}</b> at <b>{assessmentNsr?.label ?? "the selected receptor"}</b>{assessmentNsr ? ` (${assessmentNsr.receptorType}, ${assessmentNsr.height.toFixed(1)} m assessment height)` : ""}. Under the stated favourable propagation assumptions, the specific sound level is <b>{fixed(result.specific)} dB L<sub>Aeq,T</sub></b> and the rating level is <b>{fixed(result.rating)} dB L<sub>Ar,Tr</sub></b>.</p><div className={`report-finding ${result.impact.tone}`}><span>{result.excess > 0 ? "+" : ""}{fixed(result.excess, 0)} dB</span><p><b>{result.impact.label}.</b> This comparison is subject to the acoustic context and an indicative combined uncertainty of ±{fixed(result.uncertainty)} dB.</p></div></div></section>
                 <section className="report-section"><span className="section-no">02</span><div><h3>Standards and method</h3><p>The calculation workflow references the following current UK adoptions and regulatory guidance. The licensed standards remain authoritative and must be consulted by the assessor.</p><div className="standards-table">
